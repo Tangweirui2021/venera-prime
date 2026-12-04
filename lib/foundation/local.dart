@@ -188,8 +188,8 @@ class LocalComic with HistoryMixin implements Comic {
         firstDownloadedChapter = chapters!.ids.toList().indexOf(chapterId) + 1;
       }
     }
-    App.rootContext.to(
-      () => Reader(
+    openReader(
+      Reader(
         type: comicType,
         cid: id,
         name: title,
@@ -201,6 +201,7 @@ class LocalComic with HistoryMixin implements Comic {
         author: subtitle,
         tags: tags,
       ),
+      jump: chapterId != null,
     );
   }
 

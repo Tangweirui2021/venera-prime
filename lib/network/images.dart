@@ -110,7 +110,10 @@ abstract class ImageDownloader {
   }
 
   static final _loadingImages =
-      <String, _StreamWrapper<ImageDownloadProgress>>{};
+      <
+        (String, String?, String, String),
+        _StreamWrapper<ImageDownloadProgress>
+      >{};
 
   /// Cancel all loading images.
   static void cancelAllLoadingImages() {
@@ -120,6 +123,26 @@ abstract class ImageDownloader {
     _loadingImages.clear();
   }
 
+  /// Cancel requests belonging to a single comic, without interrupting other
+  /// reader tabs. The structured key avoids collisions with IDs containing @.
+  static void cancelComicLoadingImages(
+    String? sourceKey,
+    String cid, {
+    String? eid,
+  }) {
+    final keys = _loadingImages.keys
+        .where(
+          (key) =>
+              key.$2 == sourceKey &&
+              key.$3 == cid &&
+              (eid == null || key.$4 == eid),
+        )
+        .toList();
+    for (final key in keys) {
+      _loadingImages.remove(key)?.cancel();
+    }
+  }
+
   /// Invalidate both an in-flight download and its processed disk cache.
   static Future<void> invalidateComicImage(
     String imageKey,
@@ -127,9 +150,8 @@ abstract class ImageDownloader {
     String cid,
     String eid,
   ) async {
-    final key = '$imageKey@$sourceKey@$cid@$eid';
-    _loadingImages.remove(key)?.cancel();
-    await CacheManager().delete(key);
+    _loadingImages.remove((imageKey, sourceKey, cid, eid))?.cancel();
+    await CacheManager().delete('$imageKey@$sourceKey@$cid@$eid');
   }
 
   /// Load a comic image from the network or cache.
@@ -140,7 +162,7 @@ abstract class ImageDownloader {
     String cid,
     String eid,
   ) {
-    final cacheKey = "$imageKey@$sourceKey@$cid@$eid";
+    final cacheKey = (imageKey, sourceKey, cid, eid);
     if (_loadingImages.containsKey(cacheKey)) {
       return _loadingImages[cacheKey]!.stream;
     }

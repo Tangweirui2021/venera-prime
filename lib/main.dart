@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/pages/auth_page.dart';
 import 'package:venera/pages/main_page.dart';
+import 'package:venera/pages/reader/reader.dart';
 import 'package:venera/utils/io.dart';
 import 'package:venera/utils/app_links.dart';
 import 'package:window_manager/window_manager.dart';
@@ -74,11 +75,14 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+  final _readerSessions = ReaderSessions();
   late InitializationFailure? _initializationFailure =
       widget.initializationFailure;
 
   @override
   void initState() {
+    ReaderSessions.current = _readerSessions;
+    App.readerBackHandler = _readerSessions.handleBack;
     App.registerForceRebuild(forceRebuild);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     WidgetsBinding.instance.addObserver(this);
@@ -116,6 +120,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           );
         }
         if (!mounted || !_authenticated) return;
+        _readerSessions.storage = File(
+          FilePath.join(App.dataPath, 'reader_sessions.json'),
+        );
+        await _readerSessions.restore();
+        if (!mounted || !_authenticated) return;
         _startupCompleted = true;
         setAppLinkNavigationReady(true);
         _tasksVisible.value = _authenticated;
@@ -133,6 +142,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    unawaited(_readerSessions.flush());
+    _readerSessions.dispose();
+    App.readerBackHandler = null;
     setAppLinkNavigationReady(false);
     _sourceUpdateTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -144,6 +156,12 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      unawaited(_readerSessions.flush());
+    }
     if (_initializationFailure == null && state == AppLifecycleState.resumed) {
       if (_startupCompleted) checkSourceUpdates(automatic: true);
       _tasksVisible.value = _authenticated && _startupCompleted;
@@ -291,6 +309,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           debugShowCheckedModeBanner: false,
           theme: getTheme(primary, secondary, tertiary, Brightness.light),
           navigatorKey: App.rootNavigatorKey,
+          navigatorObservers: [_readerSessions.observer],
           darkTheme: getTheme(primary, secondary, tertiary, Brightness.dark),
           themeMode: switch (appdata.settings['theme_mode']) {
             'light' => ThemeMode.light,
@@ -336,6 +355,16 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                   MediaQuery.of(context).viewPadding.top <= 0 ||
                   MediaQuery.of(context).viewPadding.top > 200;
 
+              widget = ListenableBuilder(
+                listenable: _tasksVisible,
+                child: widget,
+                builder: (context, child) => ReaderWorkspaceHost(
+                  sessions: _readerSessions,
+                  enabled:
+                      _tasksVisible.value && _initializationFailure == null,
+                  child: child!,
+                ),
+              );
               widget = OverlayWidget(widget);
               widget = ListenableBuilder(
                 listenable: Listenable.merge([_tasksVisible, appdata.settings]),

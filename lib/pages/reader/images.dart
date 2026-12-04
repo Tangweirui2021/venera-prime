@@ -13,10 +13,12 @@ class _ReaderImagesState extends State<_ReaderImages> {
   bool inProgress = false;
 
   late _ReaderState reader;
+  late String _episodeId;
 
   @override
   void initState() {
     reader = context.reader;
+    _episodeId = reader.eid;
     reader.isLoading = true;
     super.initState();
   }
@@ -24,7 +26,11 @@ class _ReaderImagesState extends State<_ReaderImages> {
   @override
   void dispose() {
     super.dispose();
-    ImageDownloader.cancelAllLoadingImages();
+    ImageDownloader.cancelComicLoadingImages(
+      reader.type.comicSource?.key,
+      reader.cid,
+      eid: reader.waterfallEnabled ? null : _episodeId,
+    );
   }
 
   /// Handle jumping to last page when _jumpToLastPageOnLoad is true
@@ -37,7 +43,7 @@ class _ReaderImagesState extends State<_ReaderImages> {
   }
 
   void load() async {
-    if (inProgress) return;
+    if (inProgress || !reader.isActive) return;
     inProgress = true;
     if (reader.type == ComicType.local ||
         (LocalManager().isDownloaded(
@@ -301,6 +307,7 @@ class _GalleryModeState extends State<_GalleryMode>
   }
 
   void cache(int startPage) {
+    if (!mounted || !reader.isActive) return;
     for (int i = startPage - 1; i <= startPage + preCacheCount; i++) {
       if (i == startPage ||
           i <= 0 ||
@@ -528,6 +535,7 @@ class _GalleryModeState extends State<_GalleryMode>
               );
             },
             onPageChanged: (i) {
+              if (!reader.isActive) return;
               if (i == 0) {
                 if (reader.isFirstChapterOfGroup ||
                     !reader.toPrevChapter(toLastPage: true)) {
@@ -1126,7 +1134,10 @@ class _ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onPositionChanged() {
-    if (_restoringLayout || itemPositionsListener.itemPositions.value.isEmpty) {
+    if (!mounted ||
+        !reader.isActive ||
+        _restoringLayout ||
+        itemPositionsListener.itemPositions.value.isEmpty) {
       return;
     }
     final visible = itemPositionsListener.itemPositions.value.where(
@@ -1221,6 +1232,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
   }
 
   void cacheImages(int current) {
+    if (!mounted || !reader.isActive) return;
     for (int i = current + 1; i <= current + preCacheCount; i++) {
       if (i <= reader.maxPage && !cached[i]) {
         _preDownloadImage(i, context);
@@ -1230,6 +1242,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
   }
 
   void onScroll() {
+    if (!mounted || !reader.isActive) return;
     if (prepareToPrevChapter) {
       jumpToNextChapter = false;
       jumpToPrevChapter =
@@ -1770,7 +1783,9 @@ ImageProvider _createImageProvider(int page, BuildContext context) {
 /// The image is cached using the flutter's [precacheImage] method.
 /// The image will be downloaded and decoded into memory.
 void _precacheImage(int page, BuildContext context) {
-  if (page <= 0 || page > context.reader.images!.length) {
+  if (!context.reader.isActive ||
+      page <= 0 ||
+      page > context.reader.images!.length) {
     return;
   }
   precacheImage(_createImageProvider(page, context), context);
@@ -1779,7 +1794,9 @@ void _precacheImage(int page, BuildContext context) {
 /// [_preDownloadImage] is used to download the image for the given page.
 /// The image is downloaded using the [CacheManager] and saved to the local storage.
 void _preDownloadImage(int page, BuildContext context) {
-  if (page <= 0 || page > context.reader.images!.length) {
+  if (!context.reader.isActive ||
+      page <= 0 ||
+      page > context.reader.images!.length) {
     return;
   }
   var reader = context.reader;
@@ -1790,7 +1807,15 @@ void _preDownloadImage(int page, BuildContext context) {
   var cid = reader.cid;
   var eid = reader.eid;
   var sourceKey = reader.type.comicSource?.key;
-  ImageDownloader.loadComicImage(imageKey, sourceKey, cid, eid);
+  // Listen so the shared stream does not retain every progress event forever.
+  unawaited(
+    ImageDownloader.loadComicImage(
+      imageKey,
+      sourceKey,
+      cid,
+      eid,
+    ).drain<void>().catchError((Object _) {}),
+  );
 }
 
 class _SwipeChangeChapterProgress extends StatefulWidget {

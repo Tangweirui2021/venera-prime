@@ -92,7 +92,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
 
   @override
   void onReadEnd() {
-    history ??= HistoryManager().find(
+    if (!mounted) return;
+    history = HistoryManager().find(
       widget.id,
       ComicType(widget.sourceKey.hashCode),
     );
@@ -231,8 +232,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
       var history = HistoryManager().find(widget.id, ComicType.local);
       if (isFirst) {
         Future.microtask(() {
-          App.rootContext.to(() {
-            return Reader(
+          openReader(
+            Reader(
               type: ComicType.local,
               cid: widget.id,
               name: localComic.title,
@@ -245,8 +246,8 @@ class _ComicPageState extends LoadingState<ComicPage, ComicDetails>
                   History.fromModel(model: localComic, ep: 0, page: 0),
               author: localComic.subTitle ?? '',
               tags: localComic.tags,
-            );
-          });
+            ),
+          );
           App.mainNavigatorKey!.currentContext!.pop();
         });
         isFirst = false;

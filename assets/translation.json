@@ -1,5 +1,8 @@
 {
   "zh_CN": {
+    "Open comics": "已打开的漫画",
+    "Browse comics": "浏览书库",
+    "Close tab": "关闭标签",
     "Clean abandoned downloads": "清理已放弃的下载",
     "No abandoned downloads": "没有已放弃的下载",
     "Delete folder and all its files?": "删除此目录及其中的所有文件？",
@@ -758,6 +761,9 @@
     "Read a comic or swipe left to mark its latest chapters as read. Following stays enabled.": "阅读漫画或左滑可标记已看完最新章节，仍保留追更。"
   },
   "zh_TW": {
+    "Open comics": "已開啟的漫畫",
+    "Browse comics": "瀏覽書庫",
+    "Close tab": "關閉分頁",
     "Clean abandoned downloads": "清理已放棄的下載",
     "No abandoned downloads": "沒有已放棄的下載",
     "Delete folder and all its files?": "刪除此目錄及其中的所有檔案？",

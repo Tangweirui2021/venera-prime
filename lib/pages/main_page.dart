@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:venera/foundation/appdata.dart';
 import 'package:venera/pages/categories_page.dart';
 import 'package:venera/pages/search_page.dart';
+import 'package:venera/pages/reader/reader.dart';
 import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/pages/settings/home_layout_page.dart';
 import 'package:venera/utils/translations.dart';
@@ -73,6 +74,15 @@ class _MainPageState extends State<MainPage> {
 
   @override
   Widget build(BuildContext context) {
+    final sessions = ReaderSessions.current;
+    if (sessions == null) return _build(context, null);
+    return ListenableBuilder(
+      listenable: sessions,
+      builder: (context, _) => _build(context, sessions),
+    );
+  }
+
+  Widget _build(BuildContext context, ReaderSessions? sessions) {
     return NaviPane(
       initialPage: index,
       observer: _observer,
@@ -105,6 +115,12 @@ class _MainPageState extends State<MainPage> {
         });
       },
       paneActions: [
+        if (sessions != null && sessions.sessions.isNotEmpty)
+          PaneActionEntry(
+            icon: Icons.tab,
+            label: '${'Open comics'.tl} (${sessions.sessions.length})',
+            onTap: sessions.show,
+          ),
         if (index == 0)
           PaneActionEntry(
             icon: Icons.tune,

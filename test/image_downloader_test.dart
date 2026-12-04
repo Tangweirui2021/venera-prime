@@ -11,6 +11,59 @@ import 'package:venera/network/images.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('canceling one comic leaves another comic image request intact', () async {
+    final root = await Directory.systemTemp.createTemp('prime-image-tabs-');
+    App.dataPath = root.path;
+    App.cachePath = root.path;
+    CacheManager.instance = null;
+    appdata.settings['proxy'] = 'direct';
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final requests = <String, Completer<HttpRequest>>{
+      '/a': Completer<HttpRequest>(),
+      '/b': Completer<HttpRequest>(),
+    };
+    final subscription = server.listen((request) {
+      requests[request.uri.path]!.complete(request);
+    });
+    final url = 'http://127.0.0.1:${server.port}';
+    final bytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',
+    );
+    try {
+      final a = ImageDownloader.loadComicImage(
+        '$url/a',
+        null,
+        'comic-a',
+        '1',
+      ).toList();
+      final b = ImageDownloader.loadComicImage(
+        '$url/b',
+        null,
+        'comic-b',
+        '1',
+      ).toList();
+      final pendingA = await requests['/a']!.future.timeout(
+        const Duration(seconds: 10),
+      );
+      final pendingB = await requests['/b']!.future.timeout(
+        const Duration(seconds: 10),
+      );
+      ImageDownloader.cancelComicLoadingImages(null, 'comic-a', eid: '1');
+      expect(await a, isEmpty);
+      pendingB.response.add(bytes);
+      await pendingB.response.close();
+      expect((await b).last.imageBytes, bytes);
+      pendingA.response.add(bytes);
+      await pendingA.response.close();
+    } finally {
+      ImageDownloader.cancelAllLoadingImages();
+      await subscription.cancel();
+      await server.close(force: true);
+      CacheManager.instance = null;
+      await root.delete(recursive: true);
+    }
+  });
+
   test('cache hit returns without attempting another network request', () async {
     final root = await Directory.systemTemp.createTemp('prime-image-download-');
     try {

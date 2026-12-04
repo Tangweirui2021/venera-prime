@@ -1,9 +1,10 @@
 part of 'reader.dart';
 
 class _ReaderScaffold extends StatefulWidget {
-  const _ReaderScaffold({required this.child});
+  const _ReaderScaffold({required this.child, required this.active});
 
   final Widget child;
+  final bool active;
 
   @override
   State<_ReaderScaffold> createState() => _ReaderScaffoldState();
@@ -119,6 +120,8 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
 
   @override
   void initState() {
+    // Capture before dispose, when ancestor lookup is no longer safe.
+    _workspaceReader = context.reader.widget.session != null;
     sliderFocus.canRequestFocus = false;
     sliderFocus.addListener(() {
       if (sliderFocus.hasFocus) {
@@ -133,6 +136,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   bool _restoreOrientationOnExit = false;
   bool _rememberOrientation = false;
   bool? _entryWasPortrait;
+  late final bool _workspaceReader;
 
   @override
   void didChangeDependencies() {
@@ -148,14 +152,35 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         comicId: context.reader.cid,
         sourceKey: context.reader.type.sourceKey,
       );
-      unawaited(ReaderOrientationSystem.apply(rotation));
+      if (widget.active) unawaited(ReaderOrientationSystem.apply(rotation));
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _ReaderScaffold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.active && widget.active) {
+      if (App.isAndroid && _rememberOrientation) {
+        unawaited(ReaderOrientationSystem.apply(rotation));
+      }
+      if (_isOpen) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.active && _isOpen) {
+            SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+          }
+        });
+      }
+    } else if (oldWidget.active && !widget.active) {
+      _gestureDetectorState?.pause();
     }
   }
 
   @override
   void dispose() {
     sliderFocus.dispose();
-    if (_restoreOrientationOnExit && _entryWasPortrait != null) {
+    if (!_workspaceReader &&
+        _restoreOrientationOnExit &&
+        _entryWasPortrait != null) {
       unawaited(
         ReaderOrientationSystem.restore(wasPortrait: _entryWasPortrait!),
       );
@@ -164,6 +189,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   }
 
   void openOrClose() {
+    if (!context.reader.isActive) return;
     if (!_isOpen) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     } else {
@@ -282,7 +308,17 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
           child: Row(
             children: [
               const SizedBox(width: 8),
-              const BackButton(),
+              BackButton(
+                onPressed: context.reader.widget.session == null
+                    ? null
+                    : ReaderSessions.current?.browse,
+              ),
+              if (context.reader.widget.onTabs != null)
+                IconButton(
+                  tooltip: 'Open comics'.tl,
+                  icon: const Icon(Icons.tab),
+                  onPressed: context.reader.widget.onTabs,
+                ),
               const SizedBox(width: 8),
               Expanded(
                 child: epName == null

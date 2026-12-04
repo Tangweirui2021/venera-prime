@@ -37,13 +37,12 @@ class _ImageFavoritesItemState extends State<_ImageFavoritesItem> {
   }
 
   void goReaderPage(ImageFavoritesComic comic, int ep, int page) {
-    App.rootContext.to(
-      () => ReaderWithLoading(
-        id: comic.id,
-        sourceKey: comic.sourceKey,
-        initialEp: ep,
-        initialPage: page,
-      ),
+    openReaderWithLoading(
+      id: comic.id,
+      sourceKey: comic.sourceKey,
+      title: comic.title,
+      initialEp: ep,
+      initialPage: page,
     );
   }
 

@@ -71,7 +71,10 @@ class _WaterfallModeState extends _ContinuousModeState {
 
   Future<void> loadAdjacent(bool forward) async {
     final number = adjacent(forward);
-    if (number == null || loading.isNotEmpty || errors.containsKey(forward)) {
+    if (!reader.isActive ||
+        number == null ||
+        loading.isNotEmpty ||
+        errors.containsKey(forward)) {
       return;
     }
     setState(() => loading.add(forward));
@@ -201,11 +204,11 @@ class _WaterfallModeState extends _ContinuousModeState {
 
   @override
   void onPositionChanged() {
-    if (!mounted || restoring || positionScheduled) return;
+    if (!mounted || !reader.isActive || restoring || positionScheduled) return;
     positionScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       positionScheduled = false;
-      if (!mounted || restoring) return;
+      if (!mounted || !reader.isActive || restoring) return;
       final visible =
           itemPositionsListener.itemPositions.value
               .where(

@@ -25,7 +25,6 @@ import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/consts.dart';
 import 'package:venera/foundation/favorites.dart';
-import 'package:venera/foundation/global_state.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/image_provider/cached_image.dart';
 import 'package:venera/foundation/image_provider/reader_image.dart';
@@ -38,6 +37,7 @@ import 'package:venera/foundation/res.dart';
 import 'package:venera/network/images.dart';
 import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/clipboard_image.dart';
+import 'package:venera/utils/atomic_file.dart';
 import 'package:venera/utils/data_sync.dart';
 import 'package:venera/utils/ext.dart';
 import 'package:venera/utils/file_type.dart';
@@ -73,6 +73,8 @@ part 'chapters.dart';
 
 part 'chapter_comments.dart';
 
+part 'workspace.dart';
+
 extension _ReaderContext on BuildContext {
   _ReaderState get reader => findAncestorStateOfType<_ReaderState>()!;
 
@@ -93,6 +95,10 @@ class Reader extends StatefulWidget {
     this.initialChapterGroup,
     required this.author,
     required this.tags,
+    this.active = true,
+    this.session,
+    this.onProgress,
+    this.onTabs,
   });
 
   final ComicType type;
@@ -117,6 +123,12 @@ class Reader extends StatefulWidget {
   final int? initialChapterGroup;
 
   final History history;
+
+  /// Standalone readers (including tests) are active by default.
+  final bool active;
+  final ReaderSession? session;
+  final void Function(History)? onProgress;
+  final VoidCallback? onTabs;
 
   @override
   State<Reader> createState() => _ReaderState();
@@ -146,7 +158,7 @@ class _ReaderState extends State<Reader>
   /// Map input to reading order before resolving page and chapter boundaries.
   @override
   bool turnPage({required bool forward}) {
-    if (isLoading) return false;
+    if (!isActive || isLoading) return false;
     final controller = _imageViewController;
     if (controller is _WaterfallModeState) {
       return controller.scrollWithinPage(forward: forward);
@@ -418,12 +430,17 @@ class _ReaderState extends State<Reader>
   bool _markedComplete = false;
 
   var focusNode = FocusNode();
+  bool _foreground = true;
+  bool _activeEffects = false;
+  bool _resumeAutoPageTurning = false;
+  bool get isActive => widget.active && _foreground;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _readingSessionStarted = ReadingStatisticsManager().isRecordingEnabled
+    _readingSessionStarted =
+        widget.active && ReadingStatisticsManager().isRecordingEnabled
         ? DateTime.now()
         : null;
     mode = ReaderMode.fromKey(
@@ -437,11 +454,19 @@ class _ReaderState extends State<Reader>
     if (chapter < 1) {
       chapter = 1;
     }
-    if (widget.initialChapterGroup != null) {
-      for (int i = 0; i < (widget.initialChapterGroup! - 1); i++) {
-        chapter += widget.chapters!.getGroupByIndex(i).length;
+    final chapters = widget.chapters;
+    if (widget.initialChapterGroup != null &&
+        chapters != null &&
+        chapters.isGrouped &&
+        chapters.groupCount > 0) {
+      final group = widget.initialChapterGroup!.clamp(1, chapters.groupCount);
+      final groupLength = chapters.getGroupByIndex(group - 1).length;
+      chapter = chapter.clamp(1, math.max(1, groupLength));
+      for (int i = 0; i < group - 1; i++) {
+        chapter += chapters.getGroupByIndex(i).length;
       }
     }
+    chapter = chapter.clamp(1, math.max(1, maxChapter));
     if (widget.initialPage != null) {
       page = widget.initialPage!;
       if (page < 1) {
@@ -450,24 +475,73 @@ class _ReaderState extends State<Reader>
     }
     history = widget.history;
     _initialSpreadImage = widget.initialPage ?? 1;
-    if (!appdata.settings.getReaderSetting(
-      cid,
-      type.sourceKey,
-      'showSystemStatusBar',
-    )) {
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
-    }
-    if (appdata.settings.getReaderSetting(
-      cid,
-      type.sourceKey,
-      'enableTurnPageByVolumeKey',
-    )) {
-      handleVolumeEvent();
-    }
-    setImageCacheSize();
-    Future.delayed(const Duration(milliseconds: 200), () {
+    if (widget.active) _scheduleActivation();
+  }
+
+  void _scheduleActivation() {
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !isActive || _activeEffects) return;
+      _activeEffects = true;
+      focusNode.requestFocus();
+      initReaderWindow();
+      if (_readingSessionStarted == null &&
+          ReadingStatisticsManager().isRecordingEnabled) {
+        _readingSessionStarted = DateTime.now();
+      }
+      SystemChrome.setEnabledSystemUIMode(
+        appdata.settings.getReaderSetting(
+              cid,
+              type.sourceKey,
+              'showSystemStatusBar',
+            )
+            ? SystemUiMode.edgeToEdge
+            : SystemUiMode.immersive,
+      );
+      if (appdata.settings.getReaderSetting(
+        cid,
+        type.sourceKey,
+        'enableTurnPageByVolumeKey',
+      )) {
+        handleVolumeEvent();
+      }
+      if (_resumeAutoPageTurning && autoPageTurningTimer == null) {
+        autoPageTurning(cid, type);
+      }
+      _resumeAutoPageTurning = false;
+      setImageCacheSize();
       LocalFavoritesManager().onRead(cid, type);
+      if (images != null && !isLoading) {
+        final controller = _imageViewController;
+        if (controller is _GalleryModeState) controller.cache(page);
+        if (controller is _ContinuousModeState) {
+          controller.cacheImages(page);
+        }
+      }
     });
+  }
+
+  void _pause() {
+    _activeEffects = false;
+    _commitReadingSession();
+    _flushHistory();
+    stopVolumeEvent();
+    focusNode.unfocus();
+    _resumeAutoPageTurning = autoPageTurningTimer?.isActive ?? false;
+    autoPageTurningTimer?.cancel();
+    autoPageTurningTimer = null;
+    final controller = _imageViewController;
+    if (controller is _GalleryModeState) {
+      controller.keyRepeatTimer?.cancel();
+      controller.keyRepeatTimer = null;
+    }
+    disposeReaderWindow();
+  }
+
+  @override
+  void didUpdateWidget(covariant Reader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) _pause();
+    if (!oldWidget.active && widget.active) _scheduleActivation();
   }
 
   bool _isInitialized = false;
@@ -482,7 +556,7 @@ class _ReaderState extends State<Reader>
       // For orientation changed
       _checkImagesPerPageChange();
     }
-    initReaderWindow();
+    if (isActive) initReaderWindow();
     if (!_whiteRefreshOverlayReady) {
       SchedulerBinding.instance.addPostFrameCallback((_) {
         _whiteRefreshOverlayReady = true;
@@ -492,7 +566,7 @@ class _ReaderState extends State<Reader>
 
   void setImageCacheSize() async {
     var availableRAM = await MemoryInfo.getFreePhysicalMemorySize();
-    if (availableRAM == null) return;
+    if (availableRAM == null || !mounted || !isActive) return;
     int maxImageCacheSize;
     if (availableRAM < 1 << 30) {
       maxImageCacheSize = 100 << 20;
@@ -514,18 +588,21 @@ class _ReaderState extends State<Reader>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _commitReadingSession();
-    if (isFullscreen) {
+    _flushHistory();
+    if (widget.session == null && isFullscreen) {
       fullscreen();
     }
     autoPageTurningTimer?.cancel();
     _whiteRefreshOverlayTimer?.cancel();
     focusNode.dispose();
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    if (widget.session == null) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
+    }
     stopVolumeEvent();
     Future.microtask(() {
       DataSync().onDataChanged();
     });
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
     disposeReaderWindow();
     super.dispose();
   }
@@ -535,12 +612,30 @@ class _ReaderState extends State<Reader>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
-      _commitReadingSession();
-    } else if (state == AppLifecycleState.resumed &&
-        _readingSessionStarted == null &&
-        ReadingStatisticsManager().isRecordingEnabled) {
-      _readingSessionStarted = DateTime.now();
+      if (_foreground && widget.active) _pause();
+      _foreground = false;
+    } else if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      if (widget.active) _scheduleActivation();
     }
+  }
+
+  @override
+  void fullscreen() {
+    if (!isActive) return;
+    if (widget.session != null && ReaderSessions.current != null) {
+      unawaited(ReaderSessions.current!.toggleFullscreen());
+    } else {
+      super.fullscreen();
+    }
+  }
+
+  @override
+  bool onWindowClose() {
+    if (widget.session != null) {
+      return !(ReaderSessions.current?.handleBack() ?? false);
+    }
+    return super.onWindowClose();
   }
 
   void _commitReadingSession() {
@@ -578,12 +673,13 @@ class _ReaderState extends State<Reader>
     _checkImagesPerPageChange();
     return KeyboardListener(
       focusNode: focusNode,
-      autofocus: true,
+      autofocus: widget.active,
       onKeyEvent: onKeyEvent,
       child: Overlay.wrap(
         child: Stack(
           children: [
             _ReaderScaffold(
+              active: widget.active,
               child: _ReaderGestureDetector(
                 child: _ReaderImages(
                   key: Key(
@@ -611,6 +707,7 @@ class _ReaderState extends State<Reader>
   }
 
   void onKeyEvent(KeyEvent event) {
+    if (!isActive) return;
     if (event.logicalKey == LogicalKeyboardKey.f12 && event is KeyUpEvent) {
       fullscreen();
     }
@@ -622,6 +719,7 @@ class _ReaderState extends State<Reader>
 
   @override
   void onPageChanged() {
+    if (!isActive) return;
     flashWhiteScreenOnPageTurn();
     updateHistory();
     _markReadLaterComplete();
@@ -663,7 +761,7 @@ class _ReaderState extends State<Reader>
   Timer? _updateHistoryTimer;
 
   void updateHistory() {
-    if (history != null) {
+    if (history != null && isActive) {
       // page >= maxPage handles both last image page and chapter comments page
       if (page >= maxPage) {
         /// Record the last image of chapter
@@ -686,13 +784,38 @@ class _ReaderState extends State<Reader>
       } else {
         history!.readEpisode.add(chapter.toString());
         history!.ep = chapter;
+        history!.group = null;
       }
       history!.time = DateTime.now();
+      widget.onProgress?.call(history!);
       _updateHistoryTimer?.cancel();
       _updateHistoryTimer = Timer(const Duration(seconds: 1), () {
         HistoryManager().addHistoryAsync(history!);
         _updateHistoryTimer = null;
       });
+    }
+  }
+
+  void _flushHistory() {
+    if (_updateHistoryTimer == null) return;
+    _updateHistoryTimer!.cancel();
+    _updateHistoryTimer = null;
+    final item = history;
+    if (item != null) {
+      // Flush before a subsequent reader changes the same History instance.
+      final snapshot = History.fromMap({
+        'type': item.type.value,
+        'time': item.time.millisecondsSinceEpoch,
+        'title': item.title,
+        'subtitle': item.subtitle,
+        'cover': item.cover,
+        'ep': item.ep,
+        'page': item.page,
+        'id': item.id,
+        'readEpisode': item.readEpisode.toList(),
+        'max_page': item.maxPage,
+      })..group = item.group;
+      scheduleMicrotask(() => HistoryManager().addHistoryAsync(snapshot));
     }
   }
 
@@ -1197,8 +1320,9 @@ mixin class _ReaderWindow {
   }
 
   void disposeReaderWindow() {
-    if (!App.isDesktop) return;
+    if (!App.isDesktop || !_isInit) return;
     windowFrame.removeCloseListener(onWindowClose);
+    _isInit = false;
   }
 }
 

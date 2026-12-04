@@ -56,6 +56,7 @@ class _App {
   String? externalStoragePath;
 
   final rootNavigatorKey = GlobalKey<NavigatorState>();
+  bool Function()? readerBackHandler;
 
   GlobalKey<NavigatorState>? mainNavigatorKey;
 
@@ -78,6 +79,7 @@ class _App {
   }
 
   void pop() {
+    if (readerBackHandler?.call() == true) return;
     if (rootNavigatorKey.currentState?.canPop() ?? false) {
       rootNavigatorKey.currentState?.pop();
     } else if (mainNavigatorKey?.currentState?.canPop() ?? false) {
