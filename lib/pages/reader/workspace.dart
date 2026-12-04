@@ -104,6 +104,42 @@ class ReaderSessions extends ChangeNotifier {
   bool _isFullscreen = false;
   bool _fullscreenBusy = false;
   bool? _entryWasPortrait;
+  bool _switcherOpen = false;
+
+  /// Use the reader's navigator while reading, and the root navigator while
+  /// browsing. Only one switcher can be open at any time.
+  Future<void> openSwitcher() async {
+    if (_disposed || _switcherOpen || _sessions.isEmpty) return;
+    final nav = visible
+        ? navigatorKey.currentState
+        : App.rootNavigatorKey.currentState;
+    if (nav == null) return;
+    _switcherOpen = true;
+    _changed(save: false);
+    try {
+      await showSideBar(
+        nav.context,
+        _ReaderSessionList(sessions: this, modal: true),
+        width: 360,
+      );
+    } finally {
+      _switcherOpen = false;
+      _changed(save: false);
+    }
+  }
+
+  void setFloatingPosition({required bool right, required double fraction}) {
+    final next = preferences.copyWith(
+      floatingButtonRight: right,
+      floatingButtonFraction: fraction.clamp(0.0, 1.0).toDouble(),
+    );
+    if (_followGlobalPreferences) {
+      appdata.settings.readerWorkspace = next;
+      unawaited(appdata.saveData(false));
+    } else {
+      updatePreferences(next);
+    }
+  }
 
   void _settingsChanged() =>
       updatePreferences(appdata.settings.readerWorkspace);
@@ -553,38 +589,191 @@ class ReaderWorkspaceHost extends StatelessWidget {
     listenable: sessions,
     builder: (context, _) {
       final show = enabled && sessions.visible;
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          ExcludeFocus(
-            excluding: show,
-            child: ExcludeSemantics(
+      return _ReaderFloatingOverlay(
+        sessions: sessions,
+        show:
+            enabled &&
+            sessions.sessions.isNotEmpty &&
+            sessions.preferences.showFloatingButton &&
+            !sessions._switcherOpen &&
+            (!sessions.preferences.floatingButtonOnlyInReader || show),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ExcludeFocus(
               excluding: show,
-              child: IgnorePointer(ignoring: show, child: child),
+              child: ExcludeSemantics(
+                excluding: show,
+                child: IgnorePointer(ignoring: show, child: child),
+              ),
             ),
-          ),
-          if (sessions.sessions.isNotEmpty)
-            Offstage(
-              offstage: !show,
-              child: TickerMode(
-                enabled: show,
-                child: ExcludeFocus(
-                  excluding: !show,
-                  child: HeroControllerScope.none(
-                    child: Navigator(
-                      key: sessions.navigatorKey,
-                      onGenerateRoute: (_) => MaterialPageRoute<void>(
-                        builder: (_) => _ReaderWorkspace(sessions: sessions),
+            if (sessions.sessions.isNotEmpty)
+              Offstage(
+                offstage: !show,
+                child: TickerMode(
+                  enabled: show,
+                  child: ExcludeFocus(
+                    excluding: !show,
+                    child: HeroControllerScope.none(
+                      child: Navigator(
+                        key: sessions.navigatorKey,
+                        onGenerateRoute: (_) => MaterialPageRoute<void>(
+                          builder: (_) => _ReaderWorkspace(sessions: sessions),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       );
     },
   );
+}
+
+/// The switcher stays independent of the reader's transient controls. Its
+/// position is normalized within the safe area so rotation preserves docking.
+class _ReaderFloatingOverlay extends StatefulWidget {
+  const _ReaderFloatingOverlay({
+    required this.sessions,
+    required this.show,
+    required this.child,
+  });
+  final ReaderSessions sessions;
+  final bool show;
+  final Widget child;
+
+  @override
+  State<_ReaderFloatingOverlay> createState() => _ReaderFloatingOverlayState();
+}
+
+class _ReaderFloatingOverlayState extends State<_ReaderFloatingOverlay> {
+  Offset? _dragPosition;
+
+  @override
+  void didUpdateWidget(covariant _ReaderFloatingOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.show) _dragPosition = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preferences = widget.sessions.preferences;
+    final size = preferences.floatingButtonSize.toDouble();
+    final media = MediaQuery.of(context);
+    final padding = EdgeInsets.fromLTRB(
+      math.max(media.padding.left, media.viewPadding.left),
+      math.max(media.padding.top, media.viewPadding.top),
+      math.max(media.padding.right, media.viewPadding.right),
+      math.max(media.padding.bottom, media.viewPadding.bottom),
+    );
+    final gestures = media.systemGestureInsets;
+    final colors = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final left = math.max(padding.left, gestures.left) + 8;
+        final right = math.max(
+          left,
+          constraints.maxWidth -
+              size -
+              math.max(padding.right, gestures.right) -
+              8,
+        );
+        final top = padding.top + 8;
+        final bottom = math.max(
+          top,
+          constraints.maxHeight -
+              size -
+              math.max(
+                math.max(padding.bottom, gestures.bottom),
+                media.viewInsets.bottom,
+              ) -
+              8,
+        );
+        final dock = Offset(
+          preferences.floatingButtonRight ? right : left,
+          top + (bottom - top) * preferences.floatingButtonFraction,
+        );
+        final position = _dragPosition ?? dock;
+        final clamped = Offset(
+          position.dx.clamp(left, right).toDouble(),
+          position.dy.clamp(top, bottom).toDouble(),
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            if (widget.show)
+              AnimatedPositioned(
+                duration: _dragPosition == null
+                    ? const Duration(milliseconds: 180)
+                    : Duration.zero,
+                curve: Curves.easeOut,
+                left: clamped.dx,
+                top: clamped.dy,
+                width: size,
+                height: size,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 120),
+                  opacity: _dragPosition == null
+                      ? preferences.floatingButtonOpacity / 100
+                      : 1,
+                  child: Semantics(
+                    label: 'Open comics'.tl,
+                    button: true,
+                    child: GestureDetector(
+                      key: const Key('reader-floating-tab-button'),
+                      onPanStart: (_) =>
+                          setState(() => _dragPosition = clamped),
+                      onPanUpdate: (details) => setState(() {
+                        final next = (_dragPosition ?? clamped) + details.delta;
+                        _dragPosition = Offset(
+                          next.dx.clamp(left, right).toDouble(),
+                          next.dy.clamp(top, bottom).toDouble(),
+                        );
+                      }),
+                      onPanEnd: (_) {
+                        final finalPosition = _dragPosition ?? clamped;
+                        widget.sessions.setFloatingPosition(
+                          right: finalPosition.dx >= (left + right) / 2,
+                          fraction: bottom == top
+                              ? 0
+                              : (finalPosition.dy - top) / (bottom - top),
+                        );
+                        setState(() => _dragPosition = null);
+                      },
+                      onPanCancel: () => setState(() => _dragPosition = null),
+                      child: Material(
+                        color: colors.secondaryContainer,
+                        elevation: 4,
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () =>
+                              unawaited(widget.sessions.openSwitcher()),
+                          child: Center(
+                            child: Badge.count(
+                              count: widget.sessions.sessions.length,
+                              child: Icon(
+                                Icons.tab,
+                                color: colors.onSecondaryContainer,
+                                size: size * .48,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
 }
 
 class _ReaderWorkspace extends StatefulWidget {
@@ -644,14 +833,7 @@ class _ReaderWorkspaceState extends State<_ReaderWorkspace> {
                                   if (desktopSidebar) {
                                     sessions.toggleSidebar();
                                   } else {
-                                    showSideBar(
-                                      context,
-                                      _ReaderSessionList(
-                                        sessions: sessions,
-                                        modal: true,
-                                      ),
-                                      width: 360,
-                                    );
+                                    unawaited(sessions.openSwitcher());
                                   }
                                 },
                               ),
@@ -712,6 +894,11 @@ class _ReaderSessionList extends StatelessWidget {
   final ReaderSessions sessions;
   final bool modal;
 
+  void _browse(BuildContext context) {
+    if (modal) Navigator.of(context).pop();
+    sessions.browse();
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: sessions,
@@ -722,7 +909,7 @@ class _ReaderSessionList extends StatelessWidget {
             leading: IconButton(
               icon: const Icon(Icons.arrow_back),
               tooltip: 'Browse comics'.tl,
-              onPressed: sessions.browse,
+              onPressed: () => _browse(context),
             ),
             title: Text('Open comics'.tl),
             trailing: modal
@@ -769,11 +956,23 @@ class _ReaderSessionList extends StatelessWidget {
                   trailing: IconButton(
                     icon: const Icon(Icons.close),
                     tooltip: 'Close tab'.tl,
-                    onPressed: () => sessions.close(s),
+                    onPressed: () {
+                      if (modal && sessions.sessions.length == 1) {
+                        Navigator.of(context).pop();
+                      }
+                      sessions.close(s);
+                    },
                   ),
                   onTap: () {
                     if (modal) Navigator.of(context).pop();
                     sessions.select(s);
+                    if (!sessions.visible) {
+                      unawaited(sessions.show());
+                    } else if (modal) {
+                      sessions.navigatorKey.currentState?.popUntil(
+                        (r) => r.isFirst,
+                      );
+                    }
                   },
                 );
               },
@@ -788,7 +987,7 @@ class _ReaderSessionList extends StatelessWidget {
           ListTile(
             leading: const Icon(Icons.add),
             title: Text('Browse comics'.tl),
-            onTap: sessions.browse,
+            onTap: () => _browse(context),
           ),
         ],
       ),

@@ -438,6 +438,152 @@ class _ReaderState extends State<Reader>
   bool _activeEffects = false;
   bool _resumeAutoPageTurning = false;
   bool get isActive => widget.active && _foreground;
+  final _scaffoldKey = GlobalKey<_ReaderScaffoldState>();
+  bool _settingsSyncScheduled = false;
+  late Map<String, Object?> _effectiveSettings;
+
+  // Compare effective settings, not the global values: a comic-specific
+  // override must remain independent when another tab changes a default.
+  static const _readerSettingsKeys = [
+    'readerMode',
+    'readerWaterfall',
+    'readerTwoPageSpread',
+    'readerScreenPicNumberForPortrait',
+    'readerScreenPicNumberForLandscape',
+    'showSingleImageOnFirstPage',
+    'showChapterComments',
+    'showChapterCommentsAtEnd',
+    'readerBackground',
+    'readerNightMode',
+    'readerNightModeIntensity',
+    'readerPageMarginEnabled',
+    'readerPageMarginPercent',
+    'limitImageWidth',
+    'enableTapToTurnPages',
+    'reverseTapToTurnPages',
+    'enablePageAnimation',
+    'enableDoubleTapToZoom',
+    'enableLongPressToZoom',
+    'longPressZoomPosition',
+    'flashWhiteScreenOnPageTurn',
+    'readerScrollSpeed',
+    'quickCollectImage',
+    'enableTurnPageByVolumeKey',
+    'showSystemStatusBar',
+    'enableClockAndBatteryInfoInReader',
+    'showPageNumberInReader',
+    'autoPageTurningInterval',
+    'removeReadLaterOnComplete',
+    'hideDuplicateChapters',
+  ];
+
+  Map<String, Object?> _snapshotReaderSettings() => {
+    for (final key in _readerSettingsKeys)
+      key: appdata.settings.getReaderSetting(cid, type.sourceKey, key),
+    ReaderOrientationMemory.behaviorSettingKey:
+        appdata.settings[ReaderOrientationMemory.behaviorSettingKey],
+    'preloadImageCount': appdata.settings['preloadImageCount'],
+  };
+
+  void _onReaderSettingsChanged() {
+    if (_settingsSyncScheduled) return;
+    _settingsSyncScheduled = true;
+    // A settings action can update several fields in the same event, and
+    // sometimes originates during a widget build. Apply one coherent update.
+    scheduleMicrotask(() {
+      _settingsSyncScheduled = false;
+      if (!mounted) return;
+      final next = _snapshotReaderSettings();
+      final previous = _effectiveSettings;
+      if (mapEquals(previous, next)) return;
+      _effectiveSettings = next;
+      bool changed(String key) => previous[key] != next[key];
+      final modeChanged = changed('readerMode');
+      final layoutChanged =
+          modeChanged ||
+          changed('readerWaterfall') ||
+          changed('readerTwoPageSpread') ||
+          changed('readerScreenPicNumberForPortrait') ||
+          changed('readerScreenPicNumberForLandscape') ||
+          changed('showSingleImageOnFirstPage') ||
+          changed('showChapterComments') ||
+          changed('showChapterCommentsAtEnd');
+
+      // Take the image anchor from the old layout, before changing direction
+      // or page grouping. The already loaded chapter remains in memory.
+      int? imageAnchor;
+      bool wasComments = false;
+      if (layoutChanged &&
+          _isInitialized &&
+          !isLoading &&
+          images?.isNotEmpty == true) {
+        final oldLayout = _layoutFor(
+          _lastImagesPerPage,
+          _lastSingleImageOnFirstPage,
+          _lastTwoPageSpread,
+        );
+        wasComments = page > oldLayout.pageCount;
+        imageAnchor = wasComments
+            ? images!.length
+            : oldLayout.range(page).$1 + 1;
+      }
+      if (modeChanged) {
+        mode = ReaderMode.fromKey(next['readerMode']?.toString() ?? '');
+      }
+      if (layoutChanged && _isInitialized) {
+        final newCount = imagesPerPage;
+        final newCover = showSingleImageOnFirstPage();
+        final newSpread = twoPageSpread;
+        if (newCount != _lastImagesPerPage ||
+            newCover != _lastSingleImageOnFirstPage ||
+            newSpread != _lastTwoPageSpread) {
+          resetImageGrouping();
+        }
+        _lastImagesPerPage = newCount;
+        _lastSingleImageOnFirstPage = newCover;
+        _lastTwoPageSpread = newSpread;
+        _lastOrientation = isPortrait;
+        if (imageAnchor != null) {
+          _page = wasComments && _shouldShowChapterCommentsAtEnd
+              ? maxPage + 1
+              : imageLayout.pageForImage(imageAnchor).clamp(1, maxPage);
+          if (isActive) updateHistory();
+        }
+        _navigationId++;
+        _animationCount = 0;
+        _pendingPage = null;
+      }
+      final scaffold = _scaffoldKey.currentState;
+      if (modeChanged || changed('quickCollectImage')) {
+        scaffold?.addDragListener();
+      }
+      if (changed(ReaderOrientationMemory.behaviorSettingKey)) {
+        scaffold?.updateOrientationBehavior();
+      }
+      if (isActive && _activeEffects) {
+        if (changed('enableTurnPageByVolumeKey')) {
+          if (next['enableTurnPageByVolumeKey'] == true) {
+            handleVolumeEvent();
+          } else {
+            stopVolumeEvent();
+          }
+        }
+        if (changed('showSystemStatusBar')) {
+          SystemChrome.setEnabledSystemUIMode(
+            next['showSystemStatusBar'] == true || scaffold?.isOpen == true
+                ? SystemUiMode.edgeToEdge
+                : SystemUiMode.immersive,
+          );
+        }
+        if (changed('autoPageTurningInterval') &&
+            autoPageTurningTimer?.isActive == true) {
+          autoPageTurning(cid, type);
+          autoPageTurning(cid, type);
+        }
+      }
+      update();
+    });
+  }
 
   @override
   void initState() {
@@ -481,6 +627,8 @@ class _ReaderState extends State<Reader>
     }
     history = widget.history;
     _initialSpreadImage = widget.initialPage ?? 1;
+    _effectiveSettings = _snapshotReaderSettings();
+    appdata.settings.addListener(_onReaderSettingsChanged);
     if (widget.active) _scheduleActivation();
   }
 
@@ -602,6 +750,7 @@ class _ReaderState extends State<Reader>
 
   @override
   void dispose() {
+    appdata.settings.removeListener(_onReaderSettingsChanged);
     WidgetsBinding.instance.removeObserver(this);
     _commitReadingSession();
     _flushHistory();
@@ -698,15 +847,10 @@ class _ReaderState extends State<Reader>
         child: Stack(
           children: [
             _ReaderScaffold(
+              key: _scaffoldKey,
               active: widget.active,
               child: _ReaderGestureDetector(
-                child: _ReaderImages(
-                  key: Key(
-                    waterfallEnabled
-                        ? 'waterfall-$_chapterSession'
-                        : chapter.toString(),
-                  ),
-                ),
+                child: _ReaderImages(key: ValueKey(_chapterSession)),
               ),
             ),
             Positioned.fill(

@@ -73,6 +73,28 @@ class _AppSettingsState extends State<AppSettings> {
           trailing: const Icon(Icons.chevron_right),
           onTap: () => showBackgroundTasks(context),
         ).toSliver(),
+        _SettingPartTitle(title: 'Multi-comic reading'.tl, icon: Icons.tab),
+        ListenableBuilder(
+          listenable: appdata.settings,
+          builder: (context, _) => SwitchListTile(
+            title: Text('Show floating comic button'.tl),
+            subtitle: Text('Drag to move it; tap to switch open comics.'.tl),
+            value: appdata.settings.readerWorkspace.showFloatingButton,
+            onChanged: (value) {
+              appdata.settings.readerWorkspace = appdata
+                  .settings
+                  .readerWorkspace
+                  .copyWith(showFloatingButton: value);
+              unawaited(appdata.saveData(false));
+            },
+          ),
+        ).toSliver(),
+        ListTile(
+          title: Text('Multi-comic reading settings'.tl),
+          subtitle: Text('Manage open comics, memory and tab display'.tl),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => context.to(() => const ReaderWorkspaceSettings()),
+        ).toSliver(),
         _SettingPartTitle(title: "Data".tl, icon: Icons.storage),
         ListTile(
           title: Text("Storage Path for local comics".tl),

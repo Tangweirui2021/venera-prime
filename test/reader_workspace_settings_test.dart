@@ -23,24 +23,48 @@ void main() {
     App.dataPath = root.path;
     appdata.settings['language'] = 'en-US';
     appdata.settings.readerWorkspace = ReaderWorkspacePreferences.defaults;
-    tester.view.physicalSize = const Size(390, 844);
+    tester.view.physicalSize = const Size(390, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
     Future<void> saveTap(Finder finder) async {
-      await tester.runAsync(() async {
-        await tester.tap(finder);
-        await Future<void>.delayed(const Duration(milliseconds: 60));
-        await appdata.saveData(false);
-      });
+      await tester.tap(finder);
       await tester.pumpAndSettle();
+      await tester.runAsync(() => appdata.saveData(false));
     }
 
     try {
       await tester.pumpWidget(
-        const MaterialApp(home: ReaderWorkspaceSettings()),
+        MaterialApp(home: ReaderWorkspaceSettings(persist: () async {})),
       );
+      final floatingToggle = find.widgetWithText(
+        SwitchListTile,
+        'Show floating comic button',
+      );
+      final onlyInReader = find.widgetWithText(
+        SwitchListTile,
+        'Only show while reading',
+      );
+      expect(tester.widget<SwitchListTile>(floatingToggle).value, isTrue);
+      await saveTap(onlyInReader);
+      expect(
+        appdata.settings.readerWorkspace.floatingButtonOnlyInReader,
+        isTrue,
+      );
+      await saveTap(floatingToggle);
+      expect(appdata.settings.readerWorkspace.showFloatingButton, isFalse);
+      expect(tester.widget<SwitchListTile>(onlyInReader).onChanged, isNull);
+      await saveTap(floatingToggle);
+      final opacity = find.widgetWithText(
+        ListTile,
+        'Floating button opacity (%)',
+      );
+      await tester.tap(opacity);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), '80');
+      await saveTap(find.widgetWithText(FilledButton, 'OK'));
+      expect(appdata.settings.readerWorkspace.floatingButtonOpacity, 80);
       final limitTile = find.widgetWithText(
         ListTile,
         'Maximum resident readers',
@@ -61,12 +85,11 @@ void main() {
       await saveTap(find.widgetWithText(FilledButton, 'OK'));
       expect(appdata.settings.readerWorkspace.maxResidentReaders, 12);
 
-      await saveTap(
-        find.widgetWithText(
-          SwitchListTile,
-          'Automatically release idle readers',
-        ),
+      final idleToggle = find.widgetWithText(
+        SwitchListTile,
+        'Automatically release idle readers',
       );
+      await saveTap(idleToggle);
       expect(appdata.settings.readerWorkspace.releaseIdleReaders, isTrue);
       expect(tester.widget<ListTile>(idleTile).enabled, isTrue);
       await tester.tap(idleTile);

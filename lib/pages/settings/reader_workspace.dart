@@ -11,13 +11,14 @@ import 'package:venera/utils/translations.dart';
 /// Workspace preferences apply to all open comics on this device, not to the
 /// comic-specific reader settings of the comic currently being displayed.
 class ReaderWorkspaceSettings extends StatelessWidget {
-  const ReaderWorkspaceSettings({super.key});
+  const ReaderWorkspaceSettings({super.key, this.persist});
+  final Future<void> Function()? persist;
 
-  static void _save(
+  void _save(
     ReaderWorkspacePreferences Function(ReaderWorkspacePreferences) update,
   ) {
     appdata.settings.readerWorkspace = update(appdata.settings.readerWorkspace);
-    unawaited(appdata.saveData(false));
+    unawaited(persist?.call() ?? appdata.saveData(false));
   }
 
   @override
@@ -31,6 +32,69 @@ class ReaderWorkspaceSettings extends StatelessWidget {
             SliverAppbar(title: Text('Multi-comic reading'.tl)),
             SliverList.list(
               children: [
+                _section(context, 'Floating comic button'.tl),
+                SwitchListTile(
+                  title: Text('Show floating comic button'.tl),
+                  subtitle: Text(
+                    'Drag to move it; tap to switch open comics.'.tl,
+                  ),
+                  value: preferences.showFloatingButton,
+                  onChanged: (value) =>
+                      _save((p) => p.copyWith(showFloatingButton: value)),
+                ),
+                SwitchListTile(
+                  title: Text('Only show while reading'.tl),
+                  subtitle: Text(
+                    'Otherwise the button is also available when browsing comics.'
+                        .tl,
+                  ),
+                  value: preferences.floatingButtonOnlyInReader,
+                  onChanged: preferences.showFloatingButton
+                      ? (value) => _save(
+                          (p) => p.copyWith(floatingButtonOnlyInReader: value),
+                        )
+                      : null,
+                ),
+                _NumberPreference(
+                  title: 'Floating button size (px)'.tl,
+                  subtitle: 'Size of the circular comic switcher.'.tl,
+                  value: preferences.floatingButtonSize,
+                  displayValue: preferences.floatingButtonSize.toString(),
+                  min: ReaderWorkspacePreferences.minFloatingButtonSize,
+                  max: ReaderWorkspacePreferences.maxFloatingButtonSize,
+                  enabled: preferences.showFloatingButton,
+                  onChanged: (value) =>
+                      _save((p) => p.copyWith(floatingButtonSize: value)),
+                ),
+                _NumberPreference(
+                  title: 'Floating button opacity (%)'.tl,
+                  subtitle: 'Opacity when not dragging the button.'.tl,
+                  value: preferences.floatingButtonOpacity,
+                  displayValue: '${preferences.floatingButtonOpacity}%',
+                  min: ReaderWorkspacePreferences.minFloatingButtonOpacity,
+                  max: 100,
+                  enabled: preferences.showFloatingButton,
+                  onChanged: (value) =>
+                      _save((p) => p.copyWith(floatingButtonOpacity: value)),
+                ),
+                ListTile(
+                  enabled: preferences.showFloatingButton,
+                  leading: const Icon(Icons.restart_alt),
+                  title: Text('Reset floating button position'.tl),
+                  onTap: preferences.showFloatingButton
+                      ? () => _save(
+                          (p) => p.copyWith(
+                            floatingButtonRight: ReaderWorkspacePreferences
+                                .defaults
+                                .floatingButtonRight,
+                            floatingButtonFraction: ReaderWorkspacePreferences
+                                .defaults
+                                .floatingButtonFraction,
+                          ),
+                        )
+                      : null,
+                ),
+                const Divider(),
                 _section(context, 'Reader memory'.tl),
                 _NumberPreference(
                   title: 'Maximum resident readers'.tl,

@@ -16,6 +16,7 @@ import 'package:venera/foundation/local.dart';
 import 'package:venera/foundation/reader_workspace_preferences.dart';
 import 'package:venera/pages/reader/reader.dart';
 import 'package:venera/pages/settings/reader_workspace.dart';
+import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/translations.dart';
 
 ReaderSession entry(String id, {String source = 'local', int? page}) =>
@@ -23,6 +24,7 @@ ReaderSession entry(String id, {String source = 'local', int? page}) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(AppTranslation.init);
 
   test(
     'sessions are source-scoped, deduplicated and persist in order',
@@ -282,6 +284,12 @@ void main() {
           keyboardShortcuts: false,
           restoreTabs: false,
           resumeAutoPageTurning: false,
+          showFloatingButton: false,
+          floatingButtonOnlyInReader: true,
+          floatingButtonSize: 60,
+          floatingButtonOpacity: 90,
+          floatingButtonRight: true,
+          floatingButtonFraction: 0.8,
         );
         appdata.settings.readerWorkspace = custom;
         expect(sessions.preferences, custom);
@@ -295,12 +303,19 @@ void main() {
           'sidebarWidth': 100000,
           'restoreTabs': 'invalid',
           'showCovers': false,
+          'floatingButtonSize': 1000,
+          'floatingButtonOpacity': -1,
+          'floatingButtonFraction': 1.5,
         });
         expect(normalized.maxResidentReaders, 0);
         expect(normalized.idleMinutes, 15);
         expect(normalized.sidebarWidth, 245);
         expect(normalized.restoreTabs, isTrue);
         expect(normalized.showCovers, isFalse);
+        expect(normalized.showFloatingButton, isTrue);
+        expect(normalized.floatingButtonSize, 44);
+        expect(normalized.floatingButtonOpacity, 65);
+        expect(normalized.floatingButtonFraction, 0.45);
         appdata.syncData({
           'settings': {
             ReaderWorkspacePreferences.settingKey: ReaderWorkspacePreferences
@@ -316,6 +331,70 @@ void main() {
     },
   );
 
+  testWidgets('floating comic button docks, resizes and hides independently', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final sessions = ReaderSessions(
+      preferences: const ReaderWorkspacePreferences(),
+    );
+    sessions.add(entry('a'));
+    sessions.add(entry('b'));
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (_, child) =>
+              ReaderWorkspaceHost(sessions: sessions, child: child!),
+          home: const Scaffold(body: Text('Library')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final button = find.byKey(const Key('reader-floating-tab-button'));
+      final original = tester.getRect(button);
+      expect(original.left, lessThan(20));
+      expect(original.width, 44);
+      await tester.drag(button, const Offset(350, 250));
+      await tester.pumpAndSettle();
+      expect(sessions.preferences.floatingButtonRight, isTrue);
+      expect(sessions.preferences.floatingButtonFraction, greaterThan(.5));
+      expect(tester.getRect(button).right, greaterThan(380));
+      sessions.updatePreferences(
+        sessions.preferences.copyWith(
+          floatingButtonSize: 60,
+          floatingButtonOpacity: 80,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getRect(button).width, 60);
+      expect(sessions.preferences.floatingButtonOpacity, 80);
+      tester.view.physicalSize = const Size(800, 400);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(button).right, greaterThan(780));
+      expect(tester.getRect(button).bottom, lessThan(400));
+      sessions.updatePreferences(
+        sessions.preferences.copyWith(showFloatingButton: false),
+      );
+      await tester.pumpAndSettle();
+      expect(button, findsNothing);
+      expect(sessions.sessions.length, 2);
+      sessions.updatePreferences(
+        sessions.preferences.copyWith(showFloatingButton: true),
+      );
+      await tester.pumpAndSettle();
+      expect(button, findsOneWidget);
+      sessions.close(sessions.sessions.last);
+      sessions.close(sessions.sessions.single);
+      await tester.pumpAndSettle();
+      expect(button, findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      sessions.dispose();
+    }
+  });
+
   testWidgets('readers remain mounted across tabs and library navigation', (
     tester,
   ) async {
@@ -323,7 +402,6 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await AppTranslation.init();
     final root = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('reader-workspace-'),
     ))!;
@@ -548,6 +626,92 @@ void main() {
       await settle();
       expect(sessions.active?.id, 'comic-b');
       expect(b.page, 2);
+      // The global reader mode must also update a mounted, inactive comic.
+      appdata.settings['readerMode'] = 'galleryRightToLeft';
+      await settle();
+      expect(a.mode, ReaderMode.galleryRightToLeft);
+      expect(b.mode, ReaderMode.galleryRightToLeft);
+      expect(a.page, 3);
+      expect(b.page, 2);
+      appdata.settings.setEnabledComicSpecificSettings(
+        'comic-a',
+        'local',
+        true,
+      );
+      appdata.settings.setReaderSetting(
+        'comic-a',
+        'local',
+        'readerMode',
+        'galleryLeftToRight',
+      );
+      appdata.settings['readerMode'] = 'continuousTopToBottom';
+      await settle();
+      expect(a.mode, ReaderMode.galleryLeftToRight);
+      expect(b.mode, ReaderMode.continuousTopToBottom);
+      expect(tester.state(byId('comic-a')), same(a));
+      expect(tester.state(byId('comic-b')), same(b));
+      appdata.settings.resetComicReaderSettings('comic-a@local');
+      await settle();
+      expect(a.mode, ReaderMode.continuousTopToBottom);
+      appdata.settings['readerMode'] = 'galleryLeftToRight';
+      await settle();
+      expect(a.mode, ReaderMode.galleryLeftToRight);
+      expect(b.mode, ReaderMode.galleryLeftToRight);
+      // The floating switcher works without displaying the reader toolbar.
+      final floating = find.byKey(const Key('reader-floating-tab-button'));
+      expect(floating, findsOneWidget);
+      await tester.tap(floating);
+      await tester.pumpAndSettle();
+      expect(floating, findsNothing);
+      await tester.tap(find.widgetWithText(ListTile, 'comic-a'));
+      await settle();
+      expect(sessions.active?.id, 'comic-a');
+      sessions.browse();
+      await settle();
+      expect(sessions.visible, isFalse);
+      expect(floating, findsOneWidget);
+      // The primary settings entry is under App, not just the Reading menu.
+      unawaited(
+        App.rootNavigatorKey.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Material(child: AppSettings()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.widgetWithText(SwitchListTile, 'Show floating comic button'),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.widgetWithText(ListTile, 'Multi-comic reading settings'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderWorkspaceSettings), findsOneWidget);
+      App.rootNavigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      App.rootNavigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      appdata.settings.readerWorkspace = originalPreferences.copyWith(
+        floatingButtonOnlyInReader: true,
+      );
+      await settle();
+      expect(floating, findsNothing);
+      appdata.settings.readerWorkspace = originalPreferences.copyWith(
+        showFloatingButton: false,
+      );
+      await settle();
+      expect(floating, findsNothing);
+      appdata.settings.readerWorkspace = originalPreferences;
+      await settle();
+      await tester.tap(floating);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, 'comic-b'));
+      await settle();
+      expect(sessions.visible, isTrue);
+      expect(sessions.active?.id, 'comic-b');
+      expect(tester.state(byId('comic-a')), same(a));
+      expect(tester.state(byId('comic-b')), same(b));
       sessions.select(sessions.sessions.first);
       await settle();
       tester.view.physicalSize = const Size(1200, 800);

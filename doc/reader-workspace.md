@@ -9,6 +9,10 @@ a duplicate.
   The tab button in the reader toolbar collapses or reopens the sidebar.
 - On phones and narrow windows, tap the center of the reader to reveal its
   toolbar, then tap the tab button to open the comic switcher.
+- The round floating comic switcher displays the number of open tabs and
+  opens the same list without revealing the reader toolbar. It also works
+  from the library by default. Drag it to either screen edge to dock it;
+  its position is remembered. The existing toolbar button remains available.
 - Use the back button or **Browse comics** to browse the library without
   closing the tabs. Use **Open comics** in the main navigation to return.
 - The close icon removes a tab without deleting the comic or its history.
@@ -16,8 +20,8 @@ a duplicate.
   and **Ctrl+W** (close the selected tab).
 - By default, all opened readers remain mounted and idle release is disabled.
   If desired, set a resident-reader limit or enable timed idle release in
-  **Settings → Reading → Multi-comic reading** (also accessible from the comic
-  switcher). Released views reopen at their recorded chapter and image page.
+  **Settings → App → Multi-comic reading settings** (also accessible from the
+  comic switcher and Reading settings). Released views reopen at their recorded chapter and image page.
   Neither policy closes a tab.
 - The app saves the open list, selected tab and chapter/page in its own
   app-data file, `reader_sessions.json`, separate from synchronized favorites
@@ -28,6 +32,9 @@ a duplicate.
 Only the visible reader handles volume/keyboard input and automatic page
 turning or starts new preloads. Switching pauses its reading statistics;
 closing or changing chapters only cancels the relevant comic's image requests.
+Global and device reading setting changes update already-open views, including
+inactive tabs. Per-comic overrides still take precedence. Reading-mode changes
+retain the current image anchor and already loaded chapter.
 
 ## Workspace settings
 
@@ -35,6 +42,11 @@ All options are device-local and apply immediately:
 
 | Setting | Default |
 | --- | --- |
+| Show floating comic button | On |
+| Only show while reading | Off |
+| Floating button size | 44 px |
+| Floating button opacity | 65% |
+| Floating button position | Left edge, 45% down the safe area |
 | Maximum resident readers | Unlimited (0) |
 | Automatically release idle readers | Off |
 | Idle release time | 15 minutes (only used when enabled) |

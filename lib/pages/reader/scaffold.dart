@@ -1,7 +1,7 @@
 part of 'reader.dart';
 
 class _ReaderScaffold extends StatefulWidget {
-  const _ReaderScaffold({required this.child, required this.active});
+  const _ReaderScaffold({super.key, required this.child, required this.active});
 
   final Widget child;
   final bool active;
@@ -85,36 +85,43 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
 
   void addDragListener() async {
     if (!mounted) return;
-    var readerMode = context.reader.mode;
+    final reader = context.reader;
+    final detector = _gestureDetectorState;
+    if (detector == null) return;
+    if (_imageFavoriteDragListener != null) {
+      detector.removeDragListener(_imageFavoriteDragListener!);
+      _imageFavoriteDragListener = null;
+    }
 
     // 横向阅读的时候, 如果纵向滑就触发收藏, 纵向阅读的时候, 如果横向滑动就触发收藏
-    if (appdata.settings['quickCollectImage'] == 'Swipe') {
-      if (_imageFavoriteDragListener == null) {
-        double distance = 0;
-        _imageFavoriteDragListener = _DragListener(
-          onMove: (offset) {
-            switch (readerMode) {
-              case ReaderMode.continuousTopToBottom:
-              case ReaderMode.galleryTopToBottom:
-                distance += offset.dx;
-              case ReaderMode.continuousLeftToRight:
-              case ReaderMode.galleryLeftToRight:
-              case ReaderMode.galleryRightToLeft:
-              case ReaderMode.continuousRightToLeft:
-                distance += offset.dy;
-            }
-          },
-          onEnd: () {
-            if (distance.abs() > 150) {
-              addImageFavorite();
-            }
-            distance = 0;
-          },
-        );
-      }
-      _gestureDetectorState!.addDragListener(_imageFavoriteDragListener!);
-    } else if (_imageFavoriteDragListener != null) {
-      _gestureDetectorState!.removeDragListener(_imageFavoriteDragListener!);
+    if (appdata.settings.getReaderSetting(
+          reader.cid,
+          reader.type.sourceKey,
+          'quickCollectImage',
+        ) ==
+        'Swipe') {
+      double distance = 0;
+      _imageFavoriteDragListener = _DragListener(
+        onMove: (offset) {
+          switch (reader.mode) {
+            case ReaderMode.continuousTopToBottom:
+            case ReaderMode.galleryTopToBottom:
+              distance += offset.dx;
+            case ReaderMode.continuousLeftToRight:
+            case ReaderMode.galleryLeftToRight:
+            case ReaderMode.galleryRightToLeft:
+            case ReaderMode.continuousRightToLeft:
+              distance += offset.dy;
+          }
+        },
+        onEnd: () {
+          if (distance.abs() > 150) {
+            addImageFavorite();
+          }
+          distance = 0;
+        },
+      );
+      detector.addDragListener(_imageFavoriteDragListener!);
     }
   }
 
@@ -195,7 +202,13 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
     if (!_isOpen) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     } else {
-      if (!appdata.settings['showSystemStatusBar']) {
+      final reader = context.reader;
+      if (appdata.settings.getReaderSetting(
+            reader.cid,
+            reader.type.sourceKey,
+            'showSystemStatusBar',
+          ) !=
+          true) {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
       } else {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -217,7 +230,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       _restoreOrientationOnExit = ReaderOrientationMemory.restoresOnExit;
       _rememberOrientation = ReaderOrientationMemory.remembersOrientation;
     });
-    if (_rememberOrientation) {
+    if (_rememberOrientation && context.reader.isActive) {
       ReaderOrientationMemory.remember(
         comicId: context.reader.cid,
         sourceKey: context.reader.type.sourceKey,
@@ -257,7 +270,12 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
               child: ColoredBox(color: _nightOverlay(context)!),
             ),
           ),
-        if (appdata.settings['showPageNumberInReader'] == true &&
+        if (appdata.settings.getReaderSetting(
+                  context.reader.cid,
+                  context.reader.type.sourceKey,
+                  'showPageNumberInReader',
+                ) ==
+                true &&
             !isOnChapterCommentsPage)
           buildPageInfoText(),
         if (widget.active && showStatusInfo && !isOnChapterCommentsPage)
@@ -982,39 +1000,6 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
       ReaderSettings(
         comicId: context.reader.cid,
         comicSource: context.reader.type.sourceKey,
-        onChanged: (key) {
-          if (key == "readerMode") {
-            context.reader.mode = ReaderMode.fromKey(
-              appdata.settings.getReaderSetting(
-                context.reader.cid,
-                context.reader.type.sourceKey,
-                key,
-              ),
-            );
-          }
-          if (key == "enableTurnPageByVolumeKey") {
-            if (appdata.settings.getReaderSetting(
-              context.reader.cid,
-              context.reader.type.sourceKey,
-              key,
-            )) {
-              context.reader.handleVolumeEvent();
-            } else {
-              context.reader.stopVolumeEvent();
-            }
-          }
-          if (key == "quickCollectImage") {
-            addDragListener();
-          }
-          if (key == ReaderOrientationMemory.behaviorSettingKey) {
-            updateOrientationBehavior();
-          }
-          if (key == "showChapterComments" ||
-              key == "showChapterCommentsAtEnd") {
-            update();
-          }
-          context.reader.update();
-        },
       ),
       width: 400,
     );
