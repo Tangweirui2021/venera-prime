@@ -29,7 +29,7 @@ class AboutSettings extends StatelessWidget {
         Column(
           children: [
             const SizedBox(height: 8),
-            Text('V${App.version}', style: const TextStyle(fontSize: 16)),
+            Text("V${App.version}", style: const TextStyle(fontSize: 16)),
             Text(
               'Venera Prime is a free and open-source app for comic reading.'
                   .tl,
