@@ -162,12 +162,19 @@ class ReaderSessions extends ChangeNotifier {
     final session = existing ?? request;
     if (existing == null) {
       _sessions.add(session);
-    } else if (jump) {
-      session.ep = request.ep;
-      session.page = request.page;
-      session.group = request.group;
-      session.props = request.props ?? session.props;
-      session.revision++;
+    } else {
+      if (session.props == null && request.props != null) {
+        session.props = request.props;
+        session.title = request.title;
+        session.cover = request.cover;
+      }
+      if (jump) {
+        session.ep = request.ep;
+        session.page = request.page;
+        session.group = request.group;
+        session.props = request.props ?? session.props;
+        session.revision++;
+      }
     }
     select(session);
     return session;
@@ -205,8 +212,9 @@ class ReaderSessions extends ChangeNotifier {
     for (final s in candidates) {
       // Always retain the selected session immediately after select(), even
       // before the route becomes visible. Evict it only after idling in browse.
-      if (identical(s, active) && now.difference(s.lastActive) < idleTimeout)
+      if (identical(s, active) && now.difference(s.lastActive) < idleTimeout) {
         continue;
+      }
       if (warmCount > maxWarm || now.difference(s.lastActive) >= idleTimeout) {
         s.warm = false;
         warmCount--;
@@ -222,8 +230,9 @@ class ReaderSessions extends ChangeNotifier {
     _sessions.removeAt(index);
     if (identical(active, session)) {
       active = null;
-      if (_sessions.isNotEmpty)
+      if (_sessions.isNotEmpty) {
         select(_sessions[math.min(index, _sessions.length - 1)]);
+      }
     }
     if (_sessions.isEmpty) {
       _idleTimer?.cancel();
@@ -237,8 +246,9 @@ class ReaderSessions extends ChangeNotifier {
     if (!_sessions.contains(session) || session.revision != revision) return;
     if (session.ep == history.ep &&
         session.page == history.page &&
-        session.group == history.group)
+        session.group == history.group) {
       return;
+    }
     session.ep = history.ep;
     session.page = history.page;
     session.group = history.group;
@@ -334,8 +344,9 @@ class ReaderSessions extends ChangeNotifier {
   Future<void> toggleFullscreen() => _setFullscreen(!_isFullscreen);
 
   Future<void> _setFullscreen(bool fullscreen) async {
-    if (!App.isDesktop || _fullscreenBusy || _isFullscreen == fullscreen)
+    if (!App.isDesktop || _fullscreenBusy || _isFullscreen == fullscreen) {
       return;
+    }
     _fullscreenBusy = true;
     try {
       await windowManager.setFullScreen(fullscreen);
@@ -504,7 +515,7 @@ class _ReaderWorkspaceState extends State<_ReaderWorkspace> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: sessions,
     builder: (context, _) {
-      final show = TickerMode.of(context) && sessions.visible;
+      final show = TickerMode.valuesOf(context).enabled && sessions.visible;
       final desktopSidebar =
           App.isDesktop && MediaQuery.sizeOf(context).width >= 800;
       final list = sessions.sessions;

@@ -152,7 +152,9 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         comicId: context.reader.cid,
         sourceKey: context.reader.type.sourceKey,
       );
-      if (widget.active) unawaited(ReaderOrientationSystem.apply(rotation));
+    }
+    if (widget.active && (_rememberOrientation || _workspaceReader)) {
+      unawaited(ReaderOrientationSystem.apply(rotation));
     }
   }
 
@@ -160,7 +162,7 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
   void didUpdateWidget(covariant _ReaderScaffold oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.active && widget.active) {
-      if (App.isAndroid && _rememberOrientation) {
+      if (App.isAndroid && (_rememberOrientation || _workspaceReader)) {
         unawaited(ReaderOrientationSystem.apply(rotation));
       }
       if (_isOpen) {
@@ -258,7 +260,8 @@ class _ReaderScaffoldState extends State<_ReaderScaffold> {
         if (appdata.settings['showPageNumberInReader'] == true &&
             !isOnChapterCommentsPage)
           buildPageInfoText(),
-        if (showStatusInfo && !isOnChapterCommentsPage) buildStatusInfo(),
+        if (widget.active && showStatusInfo && !isOnChapterCommentsPage)
+          buildStatusInfo(),
         AnimatedPositioned(
           duration: const Duration(milliseconds: 180),
           right: 16,

@@ -13,6 +13,7 @@ Venera Prime is a local comic reader that uses JavaScript scripts to access your
 - Read local comics
 - Use javascript to create comic sources
 - Read comics from network sources
+- Switch between multiple open comics in a [persistent reader workspace](doc/reader-workspace.md)
 - Manage favorite comics
 - Download comics
 - View comments, tags, and other information of comics if the source supports

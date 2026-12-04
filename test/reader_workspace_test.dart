@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -90,6 +91,20 @@ void main() {
     },
   );
 
+  test('idle warm tabs release their reader while retaining progress', () {
+    final sessions = ReaderSessions();
+    final a = sessions.add(entry('idle', page: 9));
+    final b = sessions.add(entry('active', page: 3));
+    a.lastActive = DateTime.now().subtract(const Duration(minutes: 16));
+    sessions.select(b);
+    expect(a.warm, isFalse);
+    expect(a.page, 9);
+    sessions.next(reverse: true);
+    expect(sessions.active, same(a));
+    expect(a.warm, isTrue);
+    sessions.dispose();
+  });
+
   testWidgets('readers remain mounted across tabs and library navigation', (
     tester,
   ) async {
@@ -119,6 +134,8 @@ void main() {
     );
     appdata.settings['readerMode'] = 'galleryLeftToRight';
     appdata.settings['enablePageAnimation'] = false;
+    appdata.settings['enableTapToTurnPages'] = true;
+    appdata.settings['enableDoubleTapToZoom'] = false;
     appdata.settings['enableClockAndBatteryInfoInReader'] = false;
     appdata.settings['enableTurnPageByVolumeKey'] = false;
     appdata.settings['recordReadingStatistics'] = false;
@@ -131,9 +148,20 @@ void main() {
       await LocalManager().init();
       await LocalFavoritesManager().init();
       await HistoryManager().init();
-      final bytes = base64Decode(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==',
+      // Use an actual engine-encoded image rather than a hard-coded PNG
+      // fixture that may have invalid chunk checksums on stricter codecs.
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawRect(
+        const Rect.fromLTWH(0, 0, 240, 360),
+        Paint()..color = Colors.blueGrey,
       );
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(240, 360);
+      final encoded = await image.toByteData(format: ui.ImageByteFormat.png);
+      final bytes = encoded!.buffer.asUint8List();
+      image.dispose();
+      picture.dispose();
       for (final id in ['comic-a', 'comic-b']) {
         final dir = Directory('${root.path}/local/$id')
           ..createSync(recursive: true);
@@ -199,9 +227,34 @@ void main() {
       expect(a.toPage(3, animate: false), isTrue);
       await settle();
       expect(sessions.active?.page, 3);
-      sessions.browse();
+      // Tap zones are relative to the reader pane, not the full window.
+      final pane = tester.getRect(byId('comic-a'));
+      await tester.tapAt(Offset(pane.left + 20, pane.center.dy));
+      await settle();
+      expect(a.page, 2);
+      await tester.tapAt(Offset(pane.right - 20, pane.center.dy));
+      await settle();
+      expect(a.page, 3);
+      // An unrelated root route (e.g. authentication or a comic link) must
+      // cover the workspace without destroying its live views.
+      unawaited(
+        App.rootNavigatorKey.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Root panel')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(sessions.visible, isFalse);
+      expect(find.text('Root panel'), findsOneWidget);
+      App.rootNavigatorKey.currentState!.pop();
+      await tester.pumpAndSettle();
+      expect(sessions.visible, isTrue);
+      expect(tester.state(byId('comic-a')), same(a));
+      expect(await App.rootNavigatorKey.currentState!.maybePop(), isTrue);
       await settle();
       expect(sessions.visible, isFalse);
+      expect(HistoryManager().find(comics[0].id, ComicType.local)?.page, 3);
       expect(find.byType(Reader), findsNothing);
       expect(tester.state(byId('comic-a')), same(a));
       unawaited(openReader(reader(comics[1])));
@@ -212,12 +265,43 @@ void main() {
       expect(a.turnPage(forward: true), isFalse);
       expect(b.toPage(2, animate: false), isTrue);
       await settle();
-      sessions.select(sessions.sessions.first);
+      b.autoPageTurning(comics[1].id, ComicType.local);
+      expect(b.autoPageTurningTimer, isNotNull);
+      await tester.tap(find.widgetWithText(ListTile, 'comic-a').first);
       await settle();
       expect(tester.state(byId('comic-a')), same(a));
       expect(a.page, 3);
       expect(b.page, 2);
       expect(b.isActive, isFalse);
+      expect(b.autoPageTurningTimer, isNull);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await settle();
+      expect(sessions.active?.id, 'comic-b');
+      expect(b.autoPageTurningTimer, isNotNull);
+      b.autoPageTurning(comics[1].id, ComicType.local);
+      sessions.select(sessions.sessions.first);
+      await settle();
+      // Narrow screens reuse the Reader toolbar's modal comic switcher.
+      tester.view.physicalSize = const Size(600, 800);
+      await settle();
+      await tester.tapAt(tester.getRect(byId('comic-a')).center);
+      await settle();
+      final switcher = find.descendant(
+        of: byId('comic-a'),
+        matching: find.byIcon(Icons.tab, skipOffstage: false),
+      );
+      await tester.tap(switcher);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, 'comic-b'));
+      await settle();
+      expect(sessions.active?.id, 'comic-b');
+      expect(b.page, 2);
+      sessions.select(sessions.sessions.first);
+      await settle();
+      tester.view.physicalSize = const Size(1200, 800);
+      await settle();
       // Back closes a reader-local modal before leaving the workspace.
       final nav = sessions.navigatorKey.currentState!;
       unawaited(
@@ -228,7 +312,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(sessions.handleBack(), isTrue);
+      expect(await App.rootNavigatorKey.currentState!.maybePop(), isTrue);
       await tester.pumpAndSettle();
       expect(sessions.visible, isTrue);
       expect(nav.canPop(), isFalse);

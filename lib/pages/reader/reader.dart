@@ -341,7 +341,9 @@ class _ReaderState extends State<Reader>
       }
     }
     spreadLayoutRevision++;
-    _page = imageLayout.pageForImage(_initialSpreadImage ?? 1);
+    _page = imageLayout.pageForImage(
+      (_initialSpreadImage ?? 1).clamp(1, math.max(1, images!.length)),
+    );
     _initialSpreadImage = null;
   }
 
@@ -438,9 +440,11 @@ class _ReaderState extends State<Reader>
   @override
   void initState() {
     super.initState();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
     _readingSessionStarted =
-        widget.active && ReadingStatisticsManager().isRecordingEnabled
+        isActive && ReadingStatisticsManager().isRecordingEnabled
         ? DateTime.now()
         : null;
     mode = ReaderMode.fromKey(
@@ -521,12 +525,17 @@ class _ReaderState extends State<Reader>
   }
 
   void _pause() {
+    final wasActive = _activeEffects;
     _activeEffects = false;
     _commitReadingSession();
     _flushHistory();
+    if (wasActive && widget.session != null) {
+      scheduleMicrotask(() => DataSync().onDataChanged());
+    }
     stopVolumeEvent();
     focusNode.unfocus();
-    _resumeAutoPageTurning = autoPageTurningTimer?.isActive ?? false;
+    _resumeAutoPageTurning =
+        _resumeAutoPageTurning || (autoPageTurningTimer?.isActive ?? false);
     autoPageTurningTimer?.cancel();
     autoPageTurningTimer = null;
     final controller = _imageViewController;
@@ -534,6 +543,7 @@ class _ReaderState extends State<Reader>
       controller.keyRepeatTimer?.cancel();
       controller.keyRepeatTimer = null;
     }
+    if (controller is _ContinuousModeState) controller.isCTRLPressed = false;
     disposeReaderWindow();
   }
 
@@ -616,7 +626,10 @@ class _ReaderState extends State<Reader>
       _foreground = false;
     } else if (state == AppLifecycleState.resumed) {
       _foreground = true;
-      if (widget.active) _scheduleActivation();
+      if (widget.active) {
+        update();
+        _scheduleActivation();
+      }
     }
   }
 

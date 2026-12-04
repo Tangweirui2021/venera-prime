@@ -103,7 +103,12 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
         final chapter = reader.eid;
         _longPressTimer?.cancel();
         _longPressTimer = Timer(_kLongPressMinTime, () {
-          if (!mounted || reader.page != page || reader.eid != chapter) return;
+          if (!mounted ||
+              !reader.isActive ||
+              reader.page != page ||
+              reader.eid != chapter) {
+            return;
+          }
           if (_lastTapPointer == event.pointer && fingers == 1) {
             if (_lastTapMoveDistance!.distanceSquared < 20.0 * 20.0) {
               onLongPressedDown(event.position);
@@ -231,7 +236,8 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
   }
 
   void onTap(Offset location) {
-    if (reader._imageViewController!.handleOnTap(location)) {
+    if (!reader.isActive) return;
+    if (reader._imageViewController?.handleOnTap(location) == true) {
       return;
     } else if (context.readerScaffold.isOpen) {
       context.readerScaffold.openOrClose();
@@ -246,10 +252,14 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
         'enableTapToTurnPages',
       )) {
         bool isLeft = false, isRight = false, isTop = false, isBottom = false;
-        final width = context.width;
-        final height = context.height;
-        final x = location.dx;
-        final y = location.dy;
+        // The desktop reader occupies only the area next to the tab sidebar.
+        // Use its actual local coordinates, not the full-window pointer offset.
+        final box = context.findRenderObject() as RenderBox;
+        final local = box.globalToLocal(location);
+        final width = box.size.width;
+        final height = box.size.height;
+        final x = local.dx;
+        final y = local.dy;
         if (x < width * _kTapToTurnPagePercent) {
           isLeft = true;
         } else if (x > width * (1 - _kTapToTurnPagePercent)) {
@@ -321,13 +331,14 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
           context.readerScaffold.openSetting();
         },
       ),
-      MenuEntry(
-        icon: Icons.menu,
-        text: "Chapters".tl,
-        onClick: () {
-          context.readerScaffold.openChapterDrawer();
-        },
-      ),
+      if (reader.widget.chapters != null)
+        MenuEntry(
+          icon: Icons.menu,
+          text: "Chapters".tl,
+          onClick: () {
+            context.readerScaffold.openChapterDrawer();
+          },
+        ),
       MenuEntry(
         icon: Icons.fullscreen,
         text: "Fullscreen".tl,
@@ -339,7 +350,11 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
         icon: Icons.exit_to_app,
         text: "Exit".tl,
         onClick: () {
-          context.pop();
+          if (reader.widget.session != null) {
+            ReaderSessions.current?.browse();
+          } else {
+            context.pop();
+          }
         },
       ),
       if (App.isDesktop && !reader.isLoading)

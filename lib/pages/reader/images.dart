@@ -756,9 +756,11 @@ class _GalleryModeState extends State<_GalleryMode>
     var size = reader.size;
     Offset zoomPosition;
     if (appdata.settings['longPressZoomPosition'] != 'center') {
+      final box = context.findRenderObject() as RenderBox;
+      final local = box.globalToLocal(location);
       zoomPosition = Offset(
-        size.width / 2 - location.dx,
-        size.height / 2 - location.dy,
+        size.width / 2 - local.dx,
+        size.height / 2 - local.dy,
       );
     } else {
       zoomPosition = Offset(0, 0);
@@ -1647,9 +1649,11 @@ class _ContinuousModeState extends State<_ContinuousMode>
     var size = reader.size;
     Offset zoomPosition;
     if (appdata.settings['longPressZoomPosition'] != 'center') {
+      final box = context.findRenderObject() as RenderBox;
+      final local = box.globalToLocal(location);
       zoomPosition = Offset(
-        size.width / 2 - location.dx,
-        size.height / 2 - location.dy,
+        size.width / 2 - local.dx,
+        size.height / 2 - local.dy,
       );
     } else {
       zoomPosition = Offset(0, 0);
