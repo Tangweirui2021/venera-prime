@@ -152,8 +152,8 @@ void main() {
     final tasks = BackgroundTasks();
     addTearDown(tasks.dispose);
     var opened = 0;
-    final task = tasks.start('app-update-check', 'Check for updates')
-      ..resultLabel = 'View update'
+    final task = tasks.start('preview-result', 'Prepare preview')
+      ..resultLabel = 'View result'
       ..onOpenResult = () {
         opened++;
       }
@@ -175,12 +175,12 @@ void main() {
 
   for (final dismiss in [false, true]) {
     testWidgets(
-      'manual update result opens only while progress dialog is visible: dismiss=$dismiss',
+      'task result opens only while progress dialog is visible: dismiss=$dismiss',
       (tester) async {
         final tasks = BackgroundTasks();
         addTearDown(tasks.dispose);
         var opened = 0;
-        final task = tasks.start('app-update-check', 'Check for updates');
+        final task = tasks.start('preview-result', 'Prepare preview');
         await tester.pumpWidget(const MaterialApp(home: Scaffold()));
         showBackgroundTask(
           tester.element(find.byType(Scaffold)),
@@ -193,7 +193,7 @@ void main() {
           // Complete while the dismissed route is still animating out.
         }
         task
-          ..resultLabel = 'View update'
+          ..resultLabel = 'View result'
           ..onOpenResult = () {
             opened++;
           }

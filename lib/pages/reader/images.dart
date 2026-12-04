@@ -239,6 +239,14 @@ class _GalleryModeState extends State<_GalleryMode>
       stream.removeListener(listener);
     }
     _spreadMetadataStreams.clear();
+    if (identical(reader._imageViewController, this)) {
+      reader._imageViewController = null;
+    }
+    controller.dispose();
+    for (final controller in photoViewControllers.values) {
+      controller.dispose();
+    }
+    photoViewControllers.clear();
     super.dispose();
   }
 
@@ -288,7 +296,7 @@ class _GalleryModeState extends State<_GalleryMode>
     controller = PageController(initialPage: reader.page);
     reader._imageViewController = this;
     Future.microtask(() {
-      context.readerScaffold.setFloatingButton(0);
+      if (mounted) context.readerScaffold.setFloatingButton(0);
     });
     super.initState();
   }
@@ -1150,6 +1158,12 @@ class _ContinuousModeState extends State<_ContinuousMode>
   @override
   void dispose() {
     itemPositionsListener.itemPositions.removeListener(onPositionChanged);
+    _scrollController?.removeListener(onScroll);
+    _scrollController = null;
+    if (identical(reader._imageViewController, this)) {
+      reader._imageViewController = null;
+    }
+    photoViewController.dispose();
     super.dispose();
   }
 
@@ -1224,6 +1238,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
     scrollController
         .animateTo(_futurePosition!, duration: duration, curve: Curves.linear)
         .then((_) {
+          if (!mounted || _scrollController?.hasClients != true) return;
           var current = scrollController.position.pixels;
           if (current == target && current == _futurePosition) {
             _futurePosition = null;

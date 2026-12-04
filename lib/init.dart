@@ -8,7 +8,6 @@ import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/cache_manager.dart';
 import 'package:venera/foundation/cache_maintenance_service.dart';
 import 'package:venera/foundation/background_tasks.dart';
-import 'package:venera/foundation/app_update_service.dart';
 import 'package:venera/foundation/update_schedule.dart';
 import 'package:venera/foundation/comic_source/comic_source.dart';
 import 'package:venera/foundation/comic_source/source_library.dart';
@@ -18,7 +17,6 @@ import 'package:venera/network/app_dio.dart';
 import 'package:venera/network/cookie_jar.dart';
 import 'package:venera/pages/comic_source_page.dart';
 import 'package:venera/pages/follow_updates_page.dart';
-import 'package:venera/pages/settings/settings_page.dart';
 import 'package:venera/utils/app_links.dart';
 import 'package:venera/utils/handle_text_share.dart';
 import 'package:venera/utils/opencc.dart';
@@ -111,7 +109,6 @@ Future<InitializationFailure?> init() async {
     }),
   );
   if (App.isAndroid) {
-    unawaited(AppUpdateService.instance.restore());
     handleLinks(_ensureComicSourcesInitialized());
     handleTextShare();
     try {
@@ -227,20 +224,7 @@ void _checkOldConfigs() {
   }
 }
 
-Future<void> _checkAppUpdates() async {
-  // Turning this off must not consume the next successful-check interval.
-  if (appdata.settings['checkUpdateOnStart'] != true) return;
-  if (!isUpdateCheckDue(
-    now: DateTime.now(),
-    checkRecord: BackgroundTasks.instance.history['app-update-check'],
-  )) {
-    return;
-  }
-  await checkUpdateUi(false, true);
-}
-
-void checkUpdates() {
-  unawaited(_checkAppUpdates());
+void startSourceChecks() {
   _followUpdatesRequested = true;
   checkSourceUpdates();
 }

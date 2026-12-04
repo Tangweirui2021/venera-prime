@@ -534,7 +534,6 @@ class Settings with ChangeNotifier {
     'downloadThreads': 5,
     'enableLongPressToZoom': true,
     'longPressZoomPosition': "press", // press, center
-    'checkUpdateOnStart': true,
     'limitImageWidth': true,
     'readerWaterfall': false,
     'webdav': [], // empty means not configured

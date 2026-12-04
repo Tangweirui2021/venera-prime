@@ -1354,6 +1354,10 @@ abstract mixin class _ReaderLocation {
   int _navigationId = 0;
 
   bool toPage(int page, {bool animate = true}) {
+    // A chapter or mode switch can temporarily remove the image controller.
+    // Ignore navigation until its replacement is mounted.
+    final controller = _imageViewController;
+    if (isLoading || controller == null) return false;
     if (_validatePage(page)) {
       if (page == (_pendingPage ?? this.page) &&
           page != 1 &&
@@ -1375,7 +1379,7 @@ abstract mixin class _ReaderLocation {
           update();
         }
 
-        _imageViewController!
+        controller
             .animateToPage(page)
             .then(
               (_) {
@@ -1391,7 +1395,7 @@ abstract mixin class _ReaderLocation {
         _pendingPage = null;
         this.page = page;
         update();
-        _imageViewController!.toPage(page);
+        controller.toPage(page);
       }
       return true;
     }
@@ -1417,6 +1421,9 @@ abstract mixin class _ReaderLocation {
 
   bool toChapter(int c, {bool toLastPage = false}) {
     if (_validateChapter(c) && !isLoading) {
+      _navigationId++;
+      _animationCount = 0;
+      _pendingPage = null;
       _chapterSession++;
       chapter = c;
       resetImageGrouping();
@@ -1441,8 +1448,12 @@ abstract mixin class _ReaderLocation {
         'autoPageTurningInterval',
       );
       autoPageTurningTimer = Timer.periodic(Duration(seconds: interval), (_) {
-        if (page == maxPage) {
-          autoPageTurningTimer!.cancel();
+        if (isLoading || _imageViewController == null) return;
+        if (page >= maxPage) {
+          autoPageTurningTimer?.cancel();
+          autoPageTurningTimer = null;
+          update();
+          return;
         }
         toNextPage();
       });

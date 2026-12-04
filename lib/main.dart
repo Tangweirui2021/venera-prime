@@ -20,7 +20,6 @@ import 'foundation/appdata.dart';
 import 'foundation/theme_colors.dart';
 import 'headless.dart';
 import 'init.dart';
-import 'pages/project_notice.dart';
 
 void main(List<String> args) {
   if (args.contains('--headless')) {
@@ -110,15 +109,6 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _startupScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        if (!mounted) return;
-        final acknowledged = await ProjectNoticeReceipt.isAcknowledged();
-        if (!mounted || !_authenticated) return;
-        if (!acknowledged) {
-          await showProjectNotice(
-            App.rootContext,
-            acknowledgementRequired: true,
-          );
-        }
         if (!mounted || !_authenticated) return;
         _readerSessions.storage = File(
           FilePath.join(App.dataPath, 'reader_sessions.json'),
@@ -128,7 +118,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         _startupCompleted = true;
         setAppLinkNavigationReady(true);
         _tasksVisible.value = _authenticated;
-        checkUpdates();
+        startSourceChecks();
       } finally {
         _startupScheduled = false;
       }

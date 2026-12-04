@@ -19,30 +19,18 @@ class ReaderSettings extends StatefulWidget {
 class _ReaderSettingsState extends State<ReaderSettings> {
   static const _whiteRefreshSettingKey = 'flashWhiteScreenOnPageTurn';
 
-  bool _isChapterCommentsAtEndSupported() {
-    String? readerMode;
-    bool? showChapterComments;
+  dynamic _effectiveReaderSetting(String key) =>
+      widget.comicId != null && widget.comicSource != null
+      ? appdata.settings.getReaderSetting(
+          widget.comicId!,
+          widget.comicSource!,
+          key,
+        )
+      : appdata.settings.getDeviceReaderSetting(key);
 
-    if (widget.comicId != null &&
-        widget.comicSource != null &&
-        appdata.settings.isComicSpecificSettingsEnabled(
-          widget.comicId,
-          widget.comicSource,
-        )) {
-      readerMode = appdata.settings.getReaderSetting(
-        widget.comicId!,
-        widget.comicSource!,
-        'readerMode',
-      );
-      showChapterComments = appdata.settings.getReaderSetting(
-        widget.comicId!,
-        widget.comicSource!,
-        'showChapterComments',
-      );
-    } else {
-      readerMode = appdata.settings['readerMode'] as String?;
-      showChapterComments = appdata.settings['showChapterComments'] as bool?;
-    }
+  bool _isChapterCommentsAtEndSupported() {
+    final readerMode = _effectiveReaderSetting('readerMode');
+    final showChapterComments = _effectiveReaderSetting('showChapterComments');
 
     // Must have showChapterComments enabled and be in gallery mode
     if (showChapterComments != true) return false;
@@ -53,30 +41,25 @@ class _ReaderSettingsState extends State<ReaderSettings> {
 
   void _onShowChapterCommentsChanged() {
     // When showChapterComments is turned off, also turn off showChapterCommentsAtEnd
-    bool? showChapterComments;
-
-    if (widget.comicId != null &&
-        widget.comicSource != null &&
-        appdata.settings.isComicSpecificSettingsEnabled(
-          widget.comicId,
-          widget.comicSource,
-        )) {
-      showChapterComments = appdata.settings.getReaderSetting(
-        widget.comicId!,
-        widget.comicSource!,
-        'showChapterComments',
-      );
-      if (showChapterComments != true) {
+    if (_effectiveReaderSetting('showChapterComments') != true) {
+      if (widget.comicId != null &&
+          widget.comicSource != null &&
+          appdata.settings.isComicSpecificSettingsEnabled(
+            widget.comicId,
+            widget.comicSource,
+          )) {
         appdata.settings.setReaderSetting(
           widget.comicId!,
           widget.comicSource!,
           'showChapterCommentsAtEnd',
           false,
         );
-      }
-    } else {
-      showChapterComments = appdata.settings['showChapterComments'] as bool?;
-      if (showChapterComments != true) {
+      } else if (appdata.settings.isDeviceSpecificSettingsEnabled()) {
+        appdata.settings.setDeviceReaderSetting(
+          'showChapterCommentsAtEnd',
+          false,
+        );
+      } else {
         appdata.settings['showChapterCommentsAtEnd'] = false;
       }
     }
@@ -132,6 +115,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       b,
                     );
                   });
+                  unawaited(appdata.saveData());
                 },
               ).toSliver(),
               if (isEnabledSpecificSettings)
@@ -141,6 +125,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
                       setState(() {
                         appdata.settings.resetComicReaderSettings(key);
                       });
+                      unawaited(appdata.saveData());
                     },
                     child: Text(
                       "Clear specific reader settings for this comic".tl,
@@ -480,7 +465,7 @@ class _ReaderSettingsState extends State<ReaderSettings> {
           useDeviceSettings: useDeviceSpecificSettings,
         ).toSliver(),
         SliverAnimatedVisibility(
-          visible: appdata.settings['enableLongPressToZoom'] == true,
+          visible: readerSetting('enableLongPressToZoom') == true,
           child: SelectSetting(
             title: "Long press zoom position".tl,
             settingKey: "longPressZoomPosition",

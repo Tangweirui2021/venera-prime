@@ -395,6 +395,54 @@ void main() {
     }
   });
 
+  testWidgets('switcher footer reserves bottom safe inset exactly once', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(top: 47, bottom: 34);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final sessions = ReaderSessions(
+      preferences: const ReaderWorkspacePreferences(showCovers: false),
+    );
+    sessions.add(entry('a'));
+    sessions.add(entry('b'));
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: App.rootNavigatorKey,
+          navigatorObservers: [sessions.observer],
+          builder: (_, child) =>
+              ReaderWorkspaceHost(sessions: sessions, child: child!),
+          home: const Scaffold(body: Text('Library')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reader-floating-tab-button')));
+      await tester.pumpAndSettle();
+      final browse = find.widgetWithText(ListTile, 'Browse comics');
+      final settings = find.widgetWithText(ListTile, 'Multi-comic reading');
+      expect(tester.getRect(browse).bottom, closeTo(844 - 34, 1));
+      expect(
+        tester.getRect(settings).bottom,
+        closeTo(tester.getRect(browse).top, 1),
+      );
+      // On a device without a bottom safe area, the final row is flush.
+      tester.view.padding = const FakeViewPadding(top: 47);
+      tester.view.viewPadding = const FakeViewPadding(top: 47);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(browse).bottom, closeTo(844, 1));
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      sessions.dispose();
+    }
+  });
+
   testWidgets('readers remain mounted across tabs and library navigation', (
     tester,
   ) async {
@@ -524,6 +572,19 @@ void main() {
       await tester.tapAt(Offset(pane.right - 20, pane.center.dy));
       await settle();
       expect(a.page, 3);
+      // Auto page turning must stop cleanly at the last image without
+      // retaining a cancelled timer that prevents starting again.
+      final oldInterval = appdata.settings['autoPageTurningInterval'];
+      appdata.settings['autoPageTurningInterval'] = 1;
+      expect(a.toPage(5, animate: false), isTrue);
+      await settle();
+      a.autoPageTurning(comics[0].id, ComicType.local);
+      await tester.pump(const Duration(milliseconds: 1100));
+      expect(a.autoPageTurningTimer, isNull);
+      expect(a.page, 5);
+      expect(a.toPage(3, animate: false), isTrue);
+      appdata.settings['autoPageTurningInterval'] = oldInterval;
+      await settle();
       // An unrelated root route (e.g. authentication or a comic link) must
       // cover the workspace without destroying its live views.
       unawaited(

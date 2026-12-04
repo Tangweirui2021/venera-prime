@@ -903,6 +903,10 @@ class _ReaderSessionList extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: sessions,
     builder: (context, _) => SafeArea(
+      // SideBarRoute already reserves the bottom (including the keyboard)
+      // and right safe insets. Only a docked desktop sidebar owns all insets.
+      bottom: !modal,
+      right: !modal,
       child: Column(
         children: [
           ListTile(

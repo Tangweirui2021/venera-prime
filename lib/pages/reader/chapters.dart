@@ -21,7 +21,13 @@ class _ChaptersViewState extends State<_ChaptersView> {
     final ordered = widget.reader.chapterOrder.apply(
       ChapterVisibility.flat(
         chapters,
-        hideDuplicates: appdata.settings['hideDuplicateChapters'] == true,
+        hideDuplicates:
+            appdata.settings.getReaderSetting(
+              widget.reader.cid,
+              widget.reader.type.sourceKey,
+              'hideDuplicateChapters',
+            ) ==
+            true,
       ),
       chapters.titles,
     );
@@ -36,12 +42,24 @@ class _ChaptersViewState extends State<_ChaptersView> {
   }
 
   @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     var chapters = widget.reader.widget.chapters!;
     final visible = widget.reader.chapterOrder.apply(
       ChapterVisibility.flat(
         chapters,
-        hideDuplicates: appdata.settings['hideDuplicateChapters'] == true,
+        hideDuplicates:
+            appdata.settings.getReaderSetting(
+              widget.reader.cid,
+              widget.reader.type.sourceKey,
+              'hideDuplicateChapters',
+            ) ==
+            true,
       ),
       chapters.titles,
     );
@@ -139,7 +157,13 @@ class _GroupedChaptersViewState extends State<_GroupedChaptersView>
     final ordered = widget.reader.chapterOrder.apply(
       ChapterVisibility.grouped(
         chapters,
-        hideDuplicates: appdata.settings['hideDuplicateChapters'] == true,
+        hideDuplicates:
+            appdata.settings.getReaderSetting(
+              widget.reader.cid,
+              widget.reader.type.sourceKey,
+              'hideDuplicateChapters',
+            ) ==
+            true,
       )[index - 1],
       group.values,
     );
@@ -153,6 +177,13 @@ class _GroupedChaptersViewState extends State<_GroupedChaptersView>
     if (local != null) {
       downloaded = local.downloadedChapters;
     }
+  }
+
+  @override
+  void dispose() {
+    tabController.dispose();
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -200,7 +231,13 @@ class _GroupedChaptersViewState extends State<_GroupedChaptersView>
     final visible = widget.reader.chapterOrder.apply(
       ChapterVisibility.grouped(
         chapters,
-        hideDuplicates: appdata.settings['hideDuplicateChapters'] == true,
+        hideDuplicates:
+            appdata.settings.getReaderSetting(
+              widget.reader.cid,
+              widget.reader.type.sourceKey,
+              'hideDuplicateChapters',
+            ) ==
+            true,
       )[groupIndex],
       group.values,
     );
