@@ -1,3 +1,5 @@
+基于源项目 [venera-app/venera-prime](https://github.com/venera-app/venera-prime) 添加漫画多开功能的个人Fork
+
 # venera next version
 
 
