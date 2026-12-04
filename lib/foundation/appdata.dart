@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/reader_orientation_behavior.dart';
+import 'package:venera/foundation/reader_workspace_preferences.dart';
 import 'package:venera/utils/data_sync.dart';
 import 'package:venera/utils/init.dart';
 import 'package:venera/utils/io.dart';
@@ -320,6 +321,7 @@ class Appdata with Init {
     "rememberReaderOrientation",
     "rememberReaderOrientationPerComic",
     ReaderOrientationBehavior.settingKey,
+    ReaderWorkspacePreferences.settingKey,
   ];
 
   /// Sync data from another device
@@ -511,6 +513,8 @@ class Settings with ChangeNotifier {
     'defaultSearchTarget': null,
     'autoPageTurningInterval': 5, // in seconds
     'readerMode': 'galleryLeftToRight', // values of [ReaderMode]
+    ReaderWorkspacePreferences.settingKey: ReaderWorkspacePreferences.defaults
+        .toJson(),
     'readerTwoPageSpread': false,
     'readerSpreadOverrides': <String, dynamic>{},
     'readerPageMarginEnabled': false,
@@ -598,6 +602,15 @@ class Settings with ChangeNotifier {
     if (key != "dataVersion") {
       notifyListeners();
     }
+  }
+
+  ReaderWorkspacePreferences get readerWorkspace =>
+      ReaderWorkspacePreferences.fromStorage(
+        this[ReaderWorkspacePreferences.settingKey],
+      );
+
+  set readerWorkspace(ReaderWorkspacePreferences value) {
+    this[ReaderWorkspacePreferences.settingKey] = value.toJson();
   }
 
   void setEnabledComicSpecificSettings(

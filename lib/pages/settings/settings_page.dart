@@ -26,6 +26,7 @@ import 'package:venera/foundation/local.dart';
 import 'package:venera/pages/reading_statistics_page.dart';
 import 'package:venera/pages/settings/home_layout_page.dart';
 import 'package:venera/pages/settings/cache_retention_setting.dart';
+import 'package:venera/pages/settings/reader_workspace.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/reader_orientation_behavior.dart';
 import 'package:venera/network/app_dio.dart';

@@ -14,18 +14,40 @@ a duplicate.
 - The close icon removes a tab without deleting the comic or its history.
 - Desktop keyboard shortcuts: **Ctrl+Tab**, **Ctrl+Shift+Tab** (switch tabs),
   and **Ctrl+W** (close the selected tab).
-- Up to four recently used readers remain mounted, preserving their precise
-  position, scaling and loaded content. Older readers are released when the
-  limit is reached or after 15 minutes of inactivity; they reopen at their
-  recorded chapter and image page.
+- By default, all opened readers remain mounted and idle release is disabled.
+  If desired, set a resident-reader limit or enable timed idle release in
+  **Settings → Reading → Multi-comic reading** (also accessible from the comic
+  switcher). Released views reopen at their recorded chapter and image page.
+  Neither policy closes a tab.
 - The app saves the open list, selected tab and chapter/page in its own
   app-data file, `reader_sessions.json`, separate from synchronized favorites
   and history. After restarting the app, choose **Open comics** to resume.
-  Closing a tab does not remove its normal reading history.
+  Closing a tab does not remove its normal reading history. Restart
+  restoration can be turned off without closing the currently open tabs.
 
 Only the visible reader handles volume/keyboard input and automatic page
 turning or starts new preloads. Switching pauses its reading statistics;
 closing or changing chapters only cancels the relevant comic's image requests.
+
+## Workspace settings
+
+All options are device-local and apply immediately:
+
+| Setting | Default |
+| --- | --- |
+| Maximum resident readers | Unlimited (0) |
+| Automatically release idle readers | Off |
+| Idle release time | 15 minutes (only used when enabled) |
+| Restore open comics after restarting | On |
+| Resume auto page turning when returning | On |
+| Comic tab keyboard shortcuts | On |
+| Show comic covers / reading progress | On / On |
+| Show desktop sidebar by default | On |
+| Desktop sidebar width | 245 px |
+
+Keeping many reader views resident increases memory use. Enable either
+resource policy if necessary on lower-memory devices; open comics and their
+progress remain available. The settings page also provides a reset action.
 
 ## Validation
 

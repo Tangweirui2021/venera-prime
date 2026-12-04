@@ -32,10 +32,12 @@ import 'package:venera/foundation/local.dart';
 import 'package:venera/foundation/read_later.dart';
 import 'package:venera/foundation/reading_statistics.dart';
 import 'package:venera/foundation/reader_orientation.dart';
+import 'package:venera/foundation/reader_workspace_preferences.dart';
 import 'package:venera/foundation/log.dart';
 import 'package:venera/foundation/res.dart';
 import 'package:venera/network/images.dart';
 import 'package:venera/pages/settings/settings_page.dart';
+import 'package:venera/pages/settings/reader_workspace.dart';
 import 'package:venera/utils/clipboard_image.dart';
 import 'package:venera/utils/atomic_file.dart';
 import 'package:venera/utils/data_sync.dart';
@@ -508,7 +510,11 @@ class _ReaderState extends State<Reader>
       )) {
         handleVolumeEvent();
       }
-      if (_resumeAutoPageTurning && autoPageTurningTimer == null) {
+      if (_resumeAutoPageTurning &&
+          (widget.session == null ||
+              (ReaderSessions.current?.preferences.resumeAutoPageTurning ??
+                  true)) &&
+          autoPageTurningTimer == null) {
         autoPageTurning(cid, type);
       }
       _resumeAutoPageTurning = false;

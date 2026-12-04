@@ -13,7 +13,9 @@ import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/history.dart';
 import 'package:venera/foundation/local.dart';
+import 'package:venera/foundation/reader_workspace_preferences.dart';
 import 'package:venera/pages/reader/reader.dart';
+import 'package:venera/pages/settings/reader_workspace.dart';
 import 'package:venera/utils/translations.dart';
 
 ReaderSession entry(String id, {String source = 'local', int? page}) =>
@@ -29,7 +31,10 @@ void main() {
         'reader-session-test-',
       );
       final file = File('${root.path}/sessions.json');
-      final sessions = ReaderSessions(storage: file, maxWarm: 2);
+      final sessions = ReaderSessions(
+        storage: file,
+        preferences: const ReaderWorkspacePreferences(maxResidentReaders: 2),
+      );
       final first = sessions.add(entry('same', page: 5));
       final other = sessions.add(entry('same', source: 'another', page: 12));
       expect(sessions.sessions, [first, other]);
@@ -92,7 +97,9 @@ void main() {
   );
 
   test('idle warm tabs release their reader while retaining progress', () {
-    final sessions = ReaderSessions();
+    final sessions = ReaderSessions(
+      preferences: const ReaderWorkspacePreferences(releaseIdleReaders: true),
+    );
     final a = sessions.add(entry('idle', page: 9));
     final b = sessions.add(entry('active', page: 3));
     a.lastActive = DateTime.now().subtract(const Duration(minutes: 16));
@@ -104,6 +111,210 @@ void main() {
     expect(a.warm, isTrue);
     sessions.dispose();
   });
+
+  test(
+    'defaults retain all readers and changing the limit never closes tabs',
+    () {
+      final sessions = ReaderSessions(
+        preferences: ReaderWorkspacePreferences.defaults,
+      );
+      final entries = [
+        for (var i = 0; i < 8; i++)
+          sessions.add(entry('comic-$i', page: i + 1)),
+      ];
+      entries.first.lastActive = DateTime.now().subtract(
+        const Duration(days: 1),
+      );
+      sessions.select(entries.last);
+      expect(sessions.sessions.length, 8);
+      expect(sessions.sessions.every((s) => s.warm), isTrue);
+
+      sessions.updatePreferences(
+        sessions.preferences.copyWith(maxResidentReaders: 2),
+      );
+      expect(sessions.sessions.length, 8);
+      expect(sessions.sessions.where((s) => s.warm).length, 2);
+      expect(entries.last.warm, isTrue);
+      expect(entries.first.warm, isFalse);
+      expect(entries.first.page, 1);
+
+      sessions.updatePreferences(
+        sessions.preferences.copyWith(maxResidentReaders: 0),
+      );
+      sessions.select(entries.first);
+      expect(entries.first.warm, isTrue);
+      expect(sessions.sessions.where((s) => s.warm).length, 3);
+      expect(sessions.sessions.length, 8);
+      sessions.dispose();
+    },
+  );
+
+  test('idle release switch and duration take effect immediately', () {
+    final sessions = ReaderSessions(
+      preferences: ReaderWorkspacePreferences.defaults,
+    );
+    final a = sessions.add(entry('a', page: 9));
+    final b = sessions.add(entry('b'));
+    a.lastActive = DateTime.now().subtract(const Duration(minutes: 4));
+    sessions.updatePreferences(
+      sessions.preferences.copyWith(releaseIdleReaders: true, idleMinutes: 5),
+    );
+    expect(a.warm, isTrue);
+    sessions.updatePreferences(sessions.preferences.copyWith(idleMinutes: 3));
+    expect(a.warm, isFalse);
+    expect(a.page, 9);
+    expect(b.warm, isTrue);
+    expect(sessions.sessions, [a, b]);
+
+    sessions.updatePreferences(
+      sessions.preferences.copyWith(releaseIdleReaders: false),
+    );
+    sessions.select(a);
+    sessions.select(b);
+    a.lastActive = DateTime.now().subtract(const Duration(days: 1));
+    sessions.select(b);
+    expect(a.warm, isTrue);
+    sessions.dispose();
+  });
+
+  testWidgets(
+    'idle release timer fires at the deadline and is canceled when disabled',
+    (tester) async {
+      var now = DateTime(2026, 1, 1);
+      final sessions = ReaderSessions(
+        clock: () => now,
+        preferences: const ReaderWorkspacePreferences(
+          releaseIdleReaders: true,
+          idleMinutes: 2,
+        ),
+      );
+      try {
+        final a = sessions.add(entry('a', page: 11));
+        now = now.add(const Duration(minutes: 1));
+        await tester.pump(const Duration(minutes: 1));
+        final b = sessions.add(entry('b'));
+        expect(a.warm, isTrue);
+        now = now.add(const Duration(minutes: 2));
+        await tester.pump(const Duration(minutes: 2));
+        expect(a.warm, isFalse);
+        expect(b.warm, isFalse);
+        expect(a.page, 11);
+        expect(sessions.sessions.length, 2);
+        sessions.select(a);
+        sessions.updatePreferences(
+          sessions.preferences.copyWith(releaseIdleReaders: false),
+        );
+        now = now.add(const Duration(days: 1));
+        await tester.pump(const Duration(days: 1));
+        expect(a.warm, isTrue);
+      } finally {
+        sessions.dispose();
+      }
+    },
+  );
+
+  test(
+    'disable restart restoration without closing the current comics',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'reader-persistence-toggle-',
+      );
+      final file = File('${root.path}/sessions.json');
+      final sessions = ReaderSessions(
+        storage: file,
+        preferences: ReaderWorkspacePreferences.defaults,
+      );
+      try {
+        final a = sessions.add(entry('a', page: 12));
+        final b = sessions.add(entry('b', page: 7));
+        await sessions.flush();
+        expect(
+          (jsonDecode(await file.readAsString())['sessions'] as List).length,
+          2,
+        );
+        sessions.updatePreferences(
+          sessions.preferences.copyWith(restoreTabs: false),
+        );
+        await sessions.flush();
+        expect(sessions.sessions, [a, b]);
+        expect(jsonDecode(await file.readAsString())['sessions'], isEmpty);
+        final reopened = ReaderSessions(
+          storage: file,
+          preferences: sessions.preferences,
+        );
+        await reopened.restore();
+        expect(reopened.sessions, isEmpty);
+        reopened.dispose();
+
+        sessions.updatePreferences(
+          sessions.preferences.copyWith(restoreTabs: true),
+        );
+        await sessions.flush();
+        final restored = ReaderSessions(
+          storage: file,
+          preferences: sessions.preferences,
+        );
+        await restored.restore();
+        expect(restored.sessions.map((s) => s.page), [12, 7]);
+        expect(restored.active?.id, 'b');
+        restored.dispose();
+      } finally {
+        sessions.dispose();
+        await root.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'workspace device settings normalize invalid data and remain local on sync',
+    () {
+      final old = appdata.settings.readerWorkspace;
+      final sessions = ReaderSessions();
+      try {
+        final custom = old.copyWith(
+          maxResidentReaders: 20,
+          releaseIdleReaders: true,
+          idleMinutes: 90,
+          sidebarWidth: 320,
+          sidebarOpenByDefault: false,
+          showCovers: false,
+          showProgress: false,
+          keyboardShortcuts: false,
+          restoreTabs: false,
+          resumeAutoPageTurning: false,
+        );
+        appdata.settings.readerWorkspace = custom;
+        expect(sessions.preferences, custom);
+        expect(sessions.sidebarOpen, isFalse);
+        sessions.toggleSidebar();
+        expect(sessions.sidebarOpen, isTrue);
+        expect(ReaderWorkspacePreferences.fromStorage(custom.toJson()), custom);
+        final normalized = ReaderWorkspacePreferences.fromStorage({
+          'maxResidentReaders': -1,
+          'idleMinutes': 'invalid',
+          'sidebarWidth': 100000,
+          'restoreTabs': 'invalid',
+          'showCovers': false,
+        });
+        expect(normalized.maxResidentReaders, 0);
+        expect(normalized.idleMinutes, 15);
+        expect(normalized.sidebarWidth, 245);
+        expect(normalized.restoreTabs, isTrue);
+        expect(normalized.showCovers, isFalse);
+        appdata.syncData({
+          'settings': {
+            ReaderWorkspacePreferences.settingKey: ReaderWorkspacePreferences
+                .defaults
+                .toJson(),
+          },
+        }, persist: false);
+        expect(appdata.settings.readerWorkspace, custom);
+      } finally {
+        sessions.dispose();
+        appdata.settings.readerWorkspace = old;
+      }
+    },
+  );
 
   testWidgets('readers remain mounted across tabs and library navigation', (
     tester,
@@ -280,7 +491,46 @@ void main() {
       await settle();
       expect(sessions.active?.id, 'comic-b');
       expect(b.autoPageTurningTimer, isNotNull);
-      b.autoPageTurning(comics[1].id, ComicType.local);
+      sessions.select(sessions.sessions.first);
+      await settle();
+      final settingsTile = find.widgetWithText(ListTile, 'Multi-comic reading');
+      await tester.tap(settingsTile);
+      await tester.pumpAndSettle();
+      expect(find.byType(ReaderWorkspaceSettings), findsOneWidget);
+      sessions.navigatorKey.currentState!.pop();
+      await settle();
+      final originalPreferences = appdata.settings.readerWorkspace;
+      appdata.settings.readerWorkspace = originalPreferences.copyWith(
+        resumeAutoPageTurning: false,
+        sidebarWidth: 320,
+        showCovers: false,
+        showProgress: false,
+        keyboardShortcuts: false,
+      );
+      await settle();
+      final tile = tester.widget<ListTile>(
+        find.widgetWithText(ListTile, 'comic-b'),
+      );
+      expect(tile.leading, isNull);
+      expect(tile.subtitle, isNull);
+      expect(tester.getRect(byId('comic-a')).left, greaterThan(pane.left));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await settle();
+      expect(sessions.active?.id, 'comic-a');
+      sessions.select(sessions.sessions.last);
+      await settle();
+      expect(b.autoPageTurningTimer, isNull);
+      appdata.settings.readerWorkspace = originalPreferences.copyWith(
+        sidebarOpenByDefault: false,
+      );
+      await settle();
+      expect(find.widgetWithText(ListTile, 'comic-a'), findsNothing);
+      expect(tester.state(byId('comic-b')), same(b));
+      appdata.settings.readerWorkspace = originalPreferences;
+      await settle();
+      expect(find.widgetWithText(ListTile, 'comic-a'), findsOneWidget);
       sessions.select(sessions.sessions.first);
       await settle();
       // Narrow screens reuse the Reader toolbar's modal comic switcher.

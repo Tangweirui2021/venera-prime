@@ -66,15 +66,26 @@ class ReaderSession {
 class ReaderSessions extends ChangeNotifier {
   ReaderSessions({
     this.storage,
-    this.maxWarm = 4,
-    this.idleTimeout = const Duration(minutes: 15),
-  }) : assert(maxWarm > 0);
+    ReaderWorkspacePreferences? preferences,
+    DateTime Function()? clock,
+  }) : _preferences = preferences ?? appdata.settings.readerWorkspace,
+       _followGlobalPreferences = preferences == null,
+       _now = clock ?? DateTime.now {
+    if (_followGlobalPreferences) {
+      appdata.settings.addListener(_settingsChanged);
+    }
+  }
 
   static ReaderSessions? current;
 
   File? storage;
-  final int maxWarm;
-  final Duration idleTimeout;
+  ReaderWorkspacePreferences _preferences;
+  final bool _followGlobalPreferences;
+  final DateTime Function() _now;
+  ReaderWorkspacePreferences get preferences => _preferences;
+  bool? _sidebarOverride;
+  bool get sidebarOpen => _sidebarOverride ?? _preferences.sidebarOpenByDefault;
+  Duration get _idleTimeout => Duration(minutes: _preferences.idleMinutes);
   final List<ReaderSession> _sessions = [];
   List<ReaderSession> get sessions => List.unmodifiable(_sessions);
   ReaderSession? active;
@@ -94,9 +105,35 @@ class ReaderSessions extends ChangeNotifier {
   bool _fullscreenBusy = false;
   bool? _entryWasPortrait;
 
+  void _settingsChanged() =>
+      updatePreferences(appdata.settings.readerWorkspace);
+
+  /// Apply device settings immediately, without closing any tabs.
+  void updatePreferences(ReaderWorkspacePreferences preferences) {
+    if (_disposed || preferences == _preferences) return;
+    final before = _preferences;
+    _preferences = preferences;
+    if (before.sidebarOpenByDefault != preferences.sidebarOpenByDefault) {
+      _sidebarOverride = null;
+    }
+    _trimWarm();
+    _scheduleIdleTimer();
+    // Clearing the saved snapshot when restoration is disabled prevents old
+    // tabs from unexpectedly reappearing after re-enabling it.
+    if (before.restoreTabs != preferences.restoreTabs) {
+      unawaited(flush());
+    }
+    _changed(save: false);
+  }
+
+  void toggleSidebar() {
+    _sidebarOverride = !sidebarOpen;
+    _changed(save: false);
+  }
+
   void _changed({bool save = true}) {
     if (_disposed) return;
-    if (save && storage != null) {
+    if (save && storage != null && _preferences.restoreTabs) {
       _saveTimer?.cancel();
       _saveTimer = Timer(const Duration(milliseconds: 500), () {
         unawaited(flush());
@@ -115,10 +152,19 @@ class ReaderSessions extends ChangeNotifier {
     if (_restored || _disposed) return;
     _restored = true;
     if (storage == null) return;
+    if (!_preferences.restoreTabs) {
+      await flush();
+      return;
+    }
     try {
       if (!await storage!.exists()) return;
       final data = jsonDecode(await storage!.readAsString());
-      if (_disposed || data is! Map || data['sessions'] is! List) return;
+      if (_disposed ||
+          !_preferences.restoreTabs ||
+          data is! Map ||
+          data['sessions'] is! List) {
+        return;
+      }
       for (final value in data['sessions'] as List) {
         final session = ReaderSession.fromJson(value);
         if (session != null &&
@@ -140,8 +186,10 @@ class ReaderSessions extends ChangeNotifier {
     _saveTimer = null;
     if (storage == null) return Future.value();
     final snapshot = jsonEncode({
-      'sessions': _sessions.map((s) => s.toJson()).toList(),
-      'active': active?.identity,
+      'sessions': _preferences.restoreTabs
+          ? _sessions.map((s) => s.toJson()).toList()
+          : <Map<String, dynamic>>[],
+      'active': _preferences.restoreTabs ? active?.identity : null,
     });
     _writes = _writes.then((_) async {
       try {
@@ -182,15 +230,12 @@ class ReaderSessions extends ChangeNotifier {
 
   void select(ReaderSession session) {
     if (!_sessions.contains(session)) return;
-    active?.lastActive = DateTime.now();
+    active?.lastActive = _now();
     active = session;
-    session.lastActive = DateTime.now();
+    session.lastActive = _now();
     session.warm = true;
     _trimWarm();
-    _idleTimer ??= Timer.periodic(
-      const Duration(minutes: 1),
-      (_) => _trimWarm(),
-    );
+    _scheduleIdleTimer();
     _changed();
   }
 
@@ -201,7 +246,8 @@ class ReaderSessions extends ChangeNotifier {
   }
 
   void _trimWarm() {
-    final now = DateTime.now();
+    if (_disposed) return;
+    final now = _now();
     final candidates =
         _sessions
             .where((s) => s.warm && !(visible && identical(s, active)))
@@ -209,19 +255,47 @@ class ReaderSessions extends ChangeNotifier {
           ..sort((a, b) => a.lastActive.compareTo(b.lastActive));
     var warmCount = _sessions.where((s) => s.warm).length;
     var changed = false;
+    // Idle release is independent of the optional resident-count limit.
+    // The selected tab is never evicted while its workspace is visible.
     for (final s in candidates) {
-      // Always retain the selected session immediately after select(), even
-      // before the route becomes visible. Evict it only after idling in browse.
-      if (identical(s, active) && now.difference(s.lastActive) < idleTimeout) {
-        continue;
-      }
-      if (warmCount > maxWarm || now.difference(s.lastActive) >= idleTimeout) {
+      if (_preferences.releaseIdleReaders &&
+          now.difference(s.lastActive) >= _idleTimeout) {
         s.warm = false;
         warmCount--;
         changed = true;
       }
     }
-    if (changed) _changed();
+    final limit = _preferences.maxResidentReaders;
+    if (limit > 0) {
+      for (final s in candidates) {
+        if (warmCount <= limit) break;
+        if (!s.warm || identical(s, active)) continue;
+        s.warm = false;
+        warmCount--;
+        changed = true;
+      }
+    }
+    if (changed) _changed(save: false);
+  }
+
+  /// Schedule the next actual deadline, rather than keeping a periodic timer
+  /// running when idle release is disabled or no inactive reader exists.
+  void _scheduleIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    if (_disposed || !_preferences.releaseIdleReaders) return;
+    DateTime? next;
+    for (final session in _sessions) {
+      if (!session.warm || (visible && identical(session, active))) continue;
+      final deadline = session.lastActive.add(_idleTimeout);
+      if (next == null || deadline.isBefore(next)) next = deadline;
+    }
+    if (next == null) return;
+    final remaining = next.difference(_now());
+    _idleTimer = Timer(remaining.isNegative ? Duration.zero : remaining, () {
+      _trimWarm();
+      _scheduleIdleTimer();
+    });
   }
 
   void close(ReaderSession session) {
@@ -235,10 +309,10 @@ class ReaderSessions extends ChangeNotifier {
       }
     }
     if (_sessions.isEmpty) {
-      _idleTimer?.cancel();
-      _idleTimer = null;
+      _sidebarOverride = null;
       browse();
     }
+    _scheduleIdleTimer();
     _changed();
   }
 
@@ -325,7 +399,7 @@ class ReaderSessions extends ChangeNotifier {
     final wasVisible = visible;
     _rootTop = top;
     if (wasVisible && !visible) {
-      active?.lastActive = DateTime.now();
+      active?.lastActive = _now();
       if (_isFullscreen) unawaited(_setFullscreen(false));
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
       PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
@@ -338,7 +412,17 @@ class ReaderSessions extends ChangeNotifier {
       }
       unawaited(flush());
     }
-    if (wasVisible != visible) _changed(save: false);
+    if (wasVisible != visible) {
+      if (visible && active != null) {
+        // A selected reader may have been released while a root route covered
+        // the workspace. Resume it even if the user returns via system Back.
+        active!.warm = true;
+        active!.lastActive = _now();
+        _trimWarm();
+      }
+      _scheduleIdleTimer();
+      _changed(save: false);
+    }
   }
 
   Future<void> toggleFullscreen() => _setFullscreen(!_isFullscreen);
@@ -366,6 +450,9 @@ class ReaderSessions extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    if (_followGlobalPreferences) {
+      appdata.settings.removeListener(_settingsChanged);
+    }
     _saveTimer?.cancel();
     _idleTimer?.cancel();
     if (identical(current, this)) current = null;
@@ -508,7 +595,6 @@ class _ReaderWorkspace extends StatefulWidget {
 }
 
 class _ReaderWorkspaceState extends State<_ReaderWorkspace> {
-  bool sidebar = true;
   ReaderSessions get sessions => widget.sessions;
 
   @override
@@ -516,8 +602,14 @@ class _ReaderWorkspaceState extends State<_ReaderWorkspace> {
     listenable: sessions,
     builder: (context, _) {
       final show = TickerMode.valuesOf(context).enabled && sessions.visible;
-      final desktopSidebar =
-          App.isDesktop && MediaQuery.sizeOf(context).width >= 800;
+      final preferences = sessions.preferences;
+      final windowWidth = MediaQuery.sizeOf(context).width;
+      final desktopSidebar = App.isDesktop && windowWidth >= 800;
+      final showSidebar = desktopSidebar && sessions.sidebarOpen;
+      final sidebarWidth = math.min(
+        preferences.sidebarWidth.toDouble(),
+        windowWidth - 400,
+      );
       final list = sessions.sessions;
       final current = sessions.active == null
           ? -1
@@ -550,7 +642,7 @@ class _ReaderWorkspaceState extends State<_ReaderWorkspace> {
                                     show && identical(session, sessions.active),
                                 onTabs: () {
                                   if (desktopSidebar) {
-                                    setState(() => sidebar = !sidebar);
+                                    sessions.toggleSidebar();
                                   } else {
                                     showSideBar(
                                       context,
@@ -571,28 +663,31 @@ class _ReaderWorkspaceState extends State<_ReaderWorkspace> {
             );
       return CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.tab, control: true): () =>
-              sessions.next(),
-          const SingleActivator(
-            LogicalKeyboardKey.tab,
-            control: true,
-            shift: true,
-          ): () =>
-              sessions.next(reverse: true),
-          const SingleActivator(LogicalKeyboardKey.keyW, control: true): () {
-            final active = sessions.active;
-            if (active != null) sessions.close(active);
-          },
+          if (preferences.keyboardShortcuts)
+            const SingleActivator(LogicalKeyboardKey.tab, control: true): () =>
+                sessions.next(),
+          if (preferences.keyboardShortcuts)
+            const SingleActivator(
+              LogicalKeyboardKey.tab,
+              control: true,
+              shift: true,
+            ): () =>
+                sessions.next(reverse: true),
+          if (preferences.keyboardShortcuts)
+            const SingleActivator(LogicalKeyboardKey.keyW, control: true): () {
+              final active = sessions.active;
+              if (active != null) sessions.close(active);
+            },
         },
         child: Material(
           child: Row(
             children: [
-              if (desktopSidebar && sidebar)
+              if (showSidebar)
                 SizedBox(
-                  width: 245,
+                  width: sidebarWidth,
                   child: _ReaderSessionList(sessions: sessions),
                 ),
-              if (desktopSidebar && sidebar) const VerticalDivider(width: 1),
+              if (showSidebar) const VerticalDivider(width: 1),
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -647,7 +742,9 @@ class _ReaderSessionList extends StatelessWidget {
                   selectedTileColor: Theme.of(
                     context,
                   ).colorScheme.secondaryContainer,
-                  leading: s.cover.isEmpty
+                  leading: !sessions.preferences.showCovers
+                      ? null
+                      : s.cover.isEmpty
                       ? const Icon(Icons.menu_book_outlined)
                       : SizedBox(width: 38, height: 54, child: altCover(s)),
                   title: Text(
@@ -655,17 +752,20 @@ class _ReaderSessionList extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  subtitle: Text(
-                    [
-                      if (s.group != null)
-                        'Group @group'.tlParams({'group': s.group!}),
-                      if (s.ep != null) 'Chapter @ep'.tlParams({'ep': s.ep!}),
-                      if (s.page != null)
-                        'Page @page'.tlParams({'page': s.page!}),
-                    ].join(' · '),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  subtitle: sessions.preferences.showProgress
+                      ? Text(
+                          [
+                            if (s.group != null)
+                              'Group @group'.tlParams({'group': s.group!}),
+                            if (s.ep != null)
+                              'Chapter @ep'.tlParams({'ep': s.ep!}),
+                            if (s.page != null)
+                              'Page @page'.tlParams({'page': s.page!}),
+                          ].join(' · '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : null,
                   trailing: IconButton(
                     icon: const Icon(Icons.close),
                     tooltip: 'Close tab'.tl,
@@ -678,6 +778,12 @@ class _ReaderSessionList extends StatelessWidget {
                 );
               },
             ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.settings_outlined),
+            title: Text('Multi-comic reading'.tl),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => context.to(() => const ReaderWorkspaceSettings()),
           ),
           ListTile(
             leading: const Icon(Icons.add),

@@ -111,6 +111,13 @@ class _ReaderSettingsState extends State<ReaderSettings> {
     return SmoothCustomScrollView(
       slivers: [
         SliverAppbar(title: Text("Reading".tl)),
+        ListTile(
+          leading: const Icon(Icons.tab),
+          title: Text('Multi-comic reading'.tl),
+          subtitle: Text('Manage open comics, memory and tab display'.tl),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => context.to(() => const ReaderWorkspaceSettings()),
+        ).toSliver(),
         if (comicId != null && sourceKey != null)
           SliverMainAxisGroup(
             slivers: [
