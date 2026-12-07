@@ -589,8 +589,12 @@ class ReaderWorkspaceHost extends StatelessWidget {
     listenable: sessions,
     builder: (context, _) {
       final show = enabled && sessions.visible;
+      final backEdgeWidth = show && defaultTargetPlatform == TargetPlatform.iOS
+          ? math.max(20.0, MediaQuery.viewPaddingOf(context).left)
+          : 0.0;
       return _ReaderFloatingOverlay(
         sessions: sessions,
+        backEdgeWidth: backEdgeWidth,
         show:
             enabled &&
             sessions.sessions.isNotEmpty &&
@@ -625,11 +629,73 @@ class ReaderWorkspaceHost extends StatelessWidget {
                   ),
                 ),
               ),
+            // The visible reader sits above the root Navigator, whose
+            // transparent route only receives programmatic/system Back. Put
+            // the iOS edge gesture on the reader surface, not that route.
+            if (backEdgeWidth > 0)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: backEdgeWidth,
+                child: _ReaderBackSwipe(onBack: sessions.handleBack),
+              ),
           ],
         ),
       );
     },
   );
+}
+
+class _ReaderBackSwipe extends StatelessWidget {
+  const _ReaderBackSwipe({required this.onBack});
+
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) => RawGestureDetector(
+    // No child: a translucent hit still lets the reader receive its taps and
+    // vertical gestures. Only horizontal touch drags from this strip compete.
+    behavior: HitTestBehavior.translucent,
+    excludeFromSemantics: true,
+    gestures: {
+      _ReaderBackSwipeRecognizer:
+          GestureRecognizerFactoryWithHandlers<_ReaderBackSwipeRecognizer>(
+            _ReaderBackSwipeRecognizer.new,
+            (recognizer) => recognizer.onBack = onBack,
+          ),
+    },
+  );
+}
+
+class _ReaderBackSwipeRecognizer extends HorizontalDragGestureRecognizer {
+  _ReaderBackSwipeRecognizer()
+    : super(supportedDevices: const {PointerDeviceKind.touch}) {
+    dragStartBehavior = DragStartBehavior.down;
+    onStart = (details) => _start = details.globalPosition;
+    onEnd = (details) {
+      if (!_released) return;
+      final delta = details.globalPosition - _start;
+      final velocity = details.primaryVelocity ?? 0;
+      if (delta.dx > delta.dy.abs() * 1.25 &&
+          velocity > -500 &&
+          (delta.dx >= 64 || (delta.dx >= 24 && velocity >= 500))) {
+        onBack();
+      }
+    };
+  }
+
+  late VoidCallback onBack;
+  Offset _start = Offset.zero;
+  bool _released = false;
+
+  @override
+  void handleEvent(PointerEvent event) {
+    // Flutter reports onEnd for both an accepted drag's up and cancel.
+    // Navigation must only commit on a real release.
+    _released = event is PointerUpEvent;
+    super.handleEvent(event);
+  }
 }
 
 /// The switcher stays independent of the reader's transient controls. Its
@@ -638,10 +704,12 @@ class _ReaderFloatingOverlay extends StatefulWidget {
   const _ReaderFloatingOverlay({
     required this.sessions,
     required this.show,
+    required this.backEdgeWidth,
     required this.child,
   });
   final ReaderSessions sessions;
   final bool show;
+  final double backEdgeWidth;
   final Widget child;
 
   @override
@@ -672,7 +740,12 @@ class _ReaderFloatingOverlayState extends State<_ReaderFloatingOverlay> {
     final colors = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final left = math.max(padding.left, gestures.left) + 8;
+        final left =
+            math.max(
+              widget.backEdgeWidth,
+              math.max(padding.left, gestures.left),
+            ) +
+            8;
         final right = math.max(
           left,
           constraints.maxWidth -

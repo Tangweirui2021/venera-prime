@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -791,6 +792,63 @@ void main() {
       await tester.pumpAndSettle();
       expect(sessions.visible, isTrue);
       expect(nav.canPop(), isFalse);
+
+      // Exercise iOS edge Back through the real gallery, including the
+      // reader-local switcher. The transparent root route must not close
+      // a comic tab or replace the mounted reader when going to the library.
+      tester.view.physicalSize = const Size(390, 844);
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        sessions.select(sessions.active!); // Rebuild the host with iOS enabled.
+        await settle();
+        expect(tester.getRect(floating).left, greaterThanOrEqualTo(20));
+        const edge = Offset(15, 260);
+        const swipe = Offset(160, 0);
+        await tester.timedDragFrom(
+          const Offset(120, 260),
+          const Offset(240, 0),
+          const Duration(milliseconds: 300),
+        );
+        await settle();
+        expect(sessions.visible, isTrue);
+        expect(a.page, 2);
+        expect(a.toPage(3, animate: false), isTrue);
+        await settle();
+
+        final cancelled = await tester.startGesture(edge);
+        await cancelled.moveBy(swipe);
+        await cancelled.cancel();
+        await settle();
+        expect(sessions.visible, isTrue);
+
+        await tester.dragFrom(edge, const Offset(12, 0));
+        await tester.dragFrom(edge, const Offset(0, 120));
+        await tester.dragFrom(edge, const Offset(90, 120));
+        await settle();
+        expect(sessions.visible, isTrue);
+
+        await tester.tap(floating);
+        await tester.pumpAndSettle();
+        expect(nav.canPop(), isTrue);
+        await tester.dragFrom(edge, swipe);
+        await tester.pumpAndSettle();
+        expect(nav.canPop(), isFalse);
+        expect(sessions.visible, isTrue);
+
+        await tester.dragFrom(edge, swipe);
+        await settle();
+        expect(sessions.visible, isFalse);
+        expect(sessions.sessions.length, 2);
+        expect(sessions.active?.page, 3);
+        expect(tester.state(byId('comic-a')), same(a));
+        unawaited(sessions.show());
+        await settle();
+        expect(sessions.visible, isTrue);
+        expect(tester.state(byId('comic-a')), same(a));
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+
       sessions.close(sessions.sessions.last);
       await settle();
       expect(byId('comic-b'), findsNothing);
