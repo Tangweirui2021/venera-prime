@@ -50,10 +50,20 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
   final _dragListeners = <_DragListener>[];
 
   int fingers = 0;
+  bool _scrolling = false;
+  int _scrollGeneration = 0;
+  bool _stopTap = false;
 
   late _ReaderState reader;
 
   bool ignoreNextTag = false;
+
+  // A disposed scrollable may never dispatch its final ScrollEndNotification.
+  void resetChapterScroll() {
+    _scrollGeneration++;
+    _scrolling = false;
+    _stopTap = false;
+  }
 
   void ignoreNextTap() {
     ignoreNextTag = true;
@@ -84,6 +94,7 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
           _previousEvent = null;
           return;
         }
+        if (fingers == 0) _stopTap = _scrolling;
         fingers++;
         if (fingers == 1) _longPressInProgress = false;
         if (ignoreNextTag) {
@@ -169,7 +180,24 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
           onMouseWheel(event.scrollDelta.dy > 0);
         }
       },
-      child: widget.child,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification is ScrollStartNotification ||
+              notification is ScrollUpdateNotification) {
+            _scrolling = true;
+            _scrollGeneration++;
+          } else if (notification is ScrollEndNotification) {
+            // Holding a ballistic scroll can dispatch ScrollEnd during this same
+            // pointer event, before the ancestor Listener sees the down event.
+            final generation = _scrollGeneration;
+            scheduleMicrotask(() {
+              if (generation == _scrollGeneration) _scrolling = false;
+            });
+          }
+          return false;
+        },
+        child: widget.child,
+      ),
     );
   }
 
@@ -207,6 +235,11 @@ class _ReaderGestureDetectorState extends State<_ReaderGestureDetector> {
     }
     if (_longPressInProgress) {
       _longPressInProgress = false;
+      return;
+    }
+    if (_stopTap) {
+      _previousEvent = null;
+      _tapTimer?.cancel();
       return;
     }
     final location = event.globalPosition;

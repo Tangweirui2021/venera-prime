@@ -1,6 +1,7 @@
 library;
 
 import 'dart:async';
+import 'package:venera/foundation/chapter_trim.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -199,6 +200,40 @@ class _ReaderState extends State<Reader>
       images?.isNotEmpty == true;
 
   Future<void> reloadVisibleImages() async {
+    // PhotoView renders single images directly, outside ComicImage's registry.
+    final controller = _imageViewController;
+    if (controller is _GalleryModeState &&
+        !isOnChapterCommentsPage &&
+        !isLoading) {
+      final (start, end) = imageLayout.range(page);
+      if (end - start == 1 && (imagesPerPage == 1 || !twoPageSpread)) {
+        final original = ReaderImageProvider(
+          images![start],
+          type.comicSource?.key,
+          cid,
+          eid,
+          start + 1 + chapterPages.offset,
+        );
+        try {
+          if (!original.imageKey.startsWith('file://')) {
+            await ImageDownloader.invalidateComicImage(
+              original.imageKey,
+              original.sourceKey,
+              cid,
+              eid,
+            );
+          }
+          await original.evict();
+          if (mounted && identical(controller, _imageViewController)) {
+            setState(() => _galleryReload++);
+          }
+        } catch (error, stack) {
+          Log.error('Reload Image', error, stack);
+          if (mounted) context.showMessage(message: error.toString());
+        }
+        return;
+      }
+    }
     final states = switch (_imageViewController) {
       _GalleryModeState controller => controller.imageStates,
       _ContinuousModeState controller => controller.imageStates,
@@ -295,6 +330,25 @@ class _ReaderState extends State<Reader>
   @override
   List<String>? images;
 
+  ChapterPages chapterPages = const ChapterPages([], [], 0);
+  ChapterTrim get trim =>
+      ChapterTrim.read(appdata.settings['comicPageSkips'], type.sourceKey, cid);
+  void showPages(ChapterPages pages) {
+    chapterPages = pages;
+    images = pages.visible;
+    prepareSpreadLayout();
+  }
+
+  int _galleryReload = 0;
+  void refreshTrim() {
+    if (isLoading || images?.isNotEmpty != true) return;
+    _initialSpreadImage =
+        imageLayout.range(page.clamp(1, maxPage)).$1 + 1 + chapterPages.offset;
+    _chapterSession++;
+
+    update();
+  }
+
   final spreadImageSizes = <int, Size>{};
   final _spreadOverrides = <int, String>{};
 
@@ -332,10 +386,10 @@ class _ReaderState extends State<Reader>
     final chapterSettings = saved is Map ? saved[_spreadSettingsKey] : null;
     if (chapterSettings is Map) {
       for (final entry in chapterSettings.entries) {
-        final index = int.tryParse(entry.key.toString());
+        final index =
+            (int.tryParse(entry.key.toString()) ?? -1) - chapterPages.offset;
         final kind = entry.value;
-        if (index != null &&
-            index >= 0 &&
+        if (index >= 0 &&
             index < images!.length &&
             (kind == 'pair' || kind == 'spread' || kind == 'page')) {
           _spreadOverrides[index] = kind as String;
@@ -344,7 +398,7 @@ class _ReaderState extends State<Reader>
     }
     spreadLayoutRevision++;
     _page = imageLayout.pageForImage(
-      (_initialSpreadImage ?? 1).clamp(1, math.max(1, images!.length)),
+      chapterPages.toVisible(_initialSpreadImage ?? 1),
     );
     _initialSpreadImage = null;
   }
@@ -404,7 +458,7 @@ class _ReaderState extends State<Reader>
     } else {
       all[_spreadSettingsKey] = {
         for (final entry in _spreadOverrides.entries)
-          entry.key.toString(): entry.value,
+          (entry.key + chapterPages.offset).toString(): entry.value,
       };
     }
     appdata.settings['readerSpreadOverrides'] = all;
@@ -483,6 +537,7 @@ class _ReaderState extends State<Reader>
     ReaderOrientationMemory.behaviorSettingKey:
         appdata.settings[ReaderOrientationMemory.behaviorSettingKey],
     'preloadImageCount': appdata.settings['preloadImageCount'],
+    'comicPageSkips': (trim.start, trim.end),
   };
 
   void _onReaderSettingsChanged() {
@@ -553,6 +608,7 @@ class _ReaderState extends State<Reader>
         _animationCount = 0;
         _pendingPage = null;
       }
+      if (changed('comicPageSkips')) refreshTrim();
       final scaffold = _scaffoldKey.currentState;
       if (modeChanged || changed('quickCollectImage')) {
         scaffold?.addDragListener();
@@ -928,12 +984,12 @@ class _ReaderState extends State<Reader>
       // page >= maxPage handles both last image page and chapter comments page
       if (page >= maxPage) {
         /// Record the last image of chapter
-        history!.page = images?.length ?? 1;
+        history!.page = chapterPages.original.length;
       } else {
         /// Record the first image of the page
-        history!.page = imageLayout.range(page).$1 + 1;
+        history!.page = imageLayout.range(page).$1 + 1 + chapterPages.offset;
       }
-      history!.maxPage = images?.length ?? 1;
+      history!.maxPage = chapterPages.original.length;
       if (widget.chapters?.isGrouped ?? false) {
         int g = 0;
         int c = chapter;

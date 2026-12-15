@@ -20,6 +20,7 @@ class _ReaderImagesState extends State<_ReaderImages> {
   void initState() {
     reader = context.reader;
     _episodeId = reader.eid;
+    context.readerScaffold._gestureDetectorState?.resetChapterScroll();
     reader.isLoading = true;
     super.initState();
   }
@@ -61,8 +62,7 @@ class _ReaderImagesState extends State<_ReaderImages> {
         );
         if (!mounted) return;
         setState(() {
-          reader.images = images;
-          reader.prepareSpreadLayout();
+          reader.showPages(reader.trim.apply(images));
           reader.resolveChapterNavigation();
           reader.isLoading = false;
           inProgress = false;
@@ -96,8 +96,7 @@ class _ReaderImagesState extends State<_ReaderImages> {
         } else {
           if (!mounted) return;
           setState(() {
-            reader.images = res.data;
-            reader.prepareSpreadLayout();
+            reader.showPages(reader.trim.apply(res.data));
             reader.resolveChapterNavigation();
             reader.isLoading = false;
             inProgress = false;
@@ -160,7 +159,7 @@ class _ReaderImagesState extends State<_ReaderImages> {
             true;
         return _GalleryMode(
           key: Key(
-            '${reader.mode.key}_${reader.imagesPerPage}_${reader.twoPageSpread}_${reader.showSingleImageOnFirstPage()}_${reader.imageGroupingOffset}_${reader.imageGroupingAnchor}_${reader.spreadLayoutRevision}_${showComments}_$showCommentsAtEnd',
+            '${reader.mode.key}_${reader._galleryReload}_${reader.imagesPerPage}_${reader.twoPageSpread}_${reader.showSingleImageOnFirstPage()}_${reader.imageGroupingOffset}_${reader.imageGroupingAnchor}_${reader.spreadLayoutRevision}_${showComments}_$showCommentsAtEnd',
           ),
         );
       } else {
@@ -1014,16 +1013,9 @@ class _ContinuousModeState extends State<_ContinuousMode>
   /// Whether the user was scrolling the page.
   /// The gesture detector has a delay to detect tap event.
   /// To handle the tap event, we need to know if the user was scrolling before the delay.
-  bool delayedIsScrolling = false;
+  bool isScrolling = false;
 
   var imageStates = <State<ComicImage>>{};
-
-  void delayedSetIsScrolling(bool value) {
-    Future.delayed(
-      const Duration(milliseconds: 300),
-      () => delayedIsScrolling = value,
-    );
-  }
 
   bool prepareToPrevChapter = false;
   bool prepareToNextChapter = false;
@@ -1543,9 +1535,9 @@ class _ContinuousModeState extends State<_ContinuousMode>
     widget = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         if (notification is ScrollStartNotification) {
-          delayedSetIsScrolling(true);
+          isScrolling = true;
         } else if (notification is ScrollEndNotification) {
-          delayedSetIsScrolling(false);
+          isScrolling = false;
         }
 
         var scale = photoViewController.scale ?? 1.0;
@@ -1589,7 +1581,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
           }
         }
 
-        return true;
+        return false; // The reader gesture detector also observes the scroll.
       },
       child: widget,
     );
@@ -1682,7 +1674,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
               'enableLongPressToZoom',
             ) !=
             true ||
-        delayedIsScrolling) {
+        isScrolling) {
       return;
     }
     final initial = photoViewController.getInitialScale?.call();
@@ -1774,12 +1766,6 @@ class _ContinuousModeState extends State<_ContinuousMode>
 
   @override
   bool handleOnTap(Offset location) {
-    // A boundary can still be bouncing after a swipe/trackpad gesture. The
-    // next edge tap must be able to continue reading instead of being eaten
-    // by the delayed scrolling guard.
-    if (delayedIsScrolling && !isAtChapterStart && !isAtChapterEnd) {
-      return true;
-    }
     return false;
   }
 
@@ -1819,7 +1805,7 @@ ImageProvider _createImageProviderFromKey(
     reader.type.comicSource?.key,
     reader.cid,
     reader.eid,
-    page,
+    page + reader.chapterPages.offset,
     enableResize: reader
         .mode
         .isContinuous, // For continuous mode, we need to resize the image to improve performance

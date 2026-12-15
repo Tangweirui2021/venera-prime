@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:venera/components/window_frame.dart';
 import 'package:venera/foundation/app.dart';
 import 'package:venera/foundation/appdata.dart';
+import 'package:venera/foundation/chapter_trim.dart';
 import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/history.dart';
@@ -848,6 +849,28 @@ void main() {
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
+
+      // The upstream crop setting changes only the matching live reader;
+      // the persisted page is still the original, untrimmed image number.
+      final oldTrims = appdata.settings['comicPageSkips'];
+      try {
+        appdata.settings['comicPageSkips'] = {
+          ChapterTrim.key(comics[0].comicType.sourceKey, comics[0].id): [1, 1],
+        };
+        await settle();
+        expect(a.images.length, 3);
+        expect(a.page, 2);
+        expect(sessions.active?.page, 3);
+        expect(b.images.length, 5);
+        expect(b.page, 2);
+        expect(tester.state(byId('comic-a')), same(a));
+        expect(tester.state(byId('comic-b')), same(b));
+      } finally {
+        appdata.settings['comicPageSkips'] = oldTrims;
+      }
+      await settle();
+      expect(a.images.length, 5);
+      expect(a.page, 3);
 
       sessions.close(sessions.sessions.last);
       await settle();

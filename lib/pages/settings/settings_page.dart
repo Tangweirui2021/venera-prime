@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:venera/foundation/chapter_trim.dart';
 import 'package:venera/components/background_tasks.dart';
 import 'dart:convert';
 import 'dart:math' as math;

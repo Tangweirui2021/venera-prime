@@ -189,7 +189,16 @@ void main() {
       appdata.settings['comicChapterReadingOrder'] = <String, dynamic>{};
       tester.view.physicalSize = const Size(800, 360);
       await settle();
-      await tester.tapAt(tester.getRect(find.byType(Reader)).center);
+      final center = tester.getRect(find.byType(Reader)).center;
+      await tester.flingFrom(center, const Offset(0, -80), 950);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 250));
+      final toolbar = find
+          .byKey(const Key('reader-page-margin-toggle'))
+          .hitTestable();
+      expect(toolbar, findsNothing, reason: 'the tap stopped a fling');
+      await tester.tapAt(center);
       await settle();
       await tester.tap(find.byKey(const Key('reader-page-margin-toggle')));
       await settle();
@@ -208,6 +217,22 @@ void main() {
       await tester.tapAt(tester.getRect(find.byType(Reader)).center);
       tester.view.physicalSize = const Size(1000, 1000);
       await settle();
+      appdata.settings['comicPageSkips'] = {
+        jsonEncode(['local', comic.id]): [1, 0],
+      };
+      reader.refreshTrim();
+      await settle();
+      await settle();
+      expect(reader.images.single, endsWith('/2.png'));
+      expect(reader.history.maxPage, 2);
+      final trimmed = tester.widget<ScrollablePositionedList>(
+        find.byType(ScrollablePositionedList),
+      );
+      expect(trimmed.itemCount, 6);
+      trimmed.itemScrollController!.jumpTo(index: 4);
+      await settle();
+      expect(reader.images.single, endsWith('/2.png'));
+      appdata.settings['comicPageSkips'] = <String, dynamic>{};
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(
         MaterialApp(
