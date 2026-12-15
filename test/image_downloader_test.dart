@@ -64,6 +64,82 @@ void main() {
     }
   });
 
+  test('prefetch stop only cancels an image when nobody needs it', () async {
+    final root = await Directory.systemTemp.createTemp('prime-prefetch-stop-');
+    App.dataPath = root.path;
+    App.cachePath = root.path;
+    CacheManager.instance = null;
+    appdata.settings['proxy'] = 'direct';
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final held = Completer<HttpRequest>();
+    final abandoned = Completer<HttpRequest>();
+    final image = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=',
+    );
+    var sharedCount = 0;
+    var abandonedCount = 0;
+    final listener = server.listen((request) async {
+      if (request.uri.path == '/shared') {
+        if (++sharedCount == 1) {
+          held.complete(request);
+          return;
+        }
+      } else if (++abandonedCount == 1) {
+        abandoned.complete(request);
+        return;
+      }
+      request.response.add(image);
+      await request.response.close();
+    });
+    final base = 'http://127.0.0.1:${server.port}';
+    const timeout = Duration(seconds: 10);
+    try {
+      final prefetch = ImageDownloader.prefetchComicImage(
+        '$base/shared',
+        null,
+        'comic',
+        'chapter',
+      ).listen((_) {});
+      final heldRequest = await held.future.timeout(timeout);
+      final visible = ImageDownloader.loadComicImage(
+        '$base/shared',
+        null,
+        'comic',
+        'chapter',
+      ).toList();
+      await prefetch.cancel();
+      heldRequest.response.add(image);
+      await heldRequest.response.close();
+      expect((await visible.timeout(timeout)).last.imageBytes, image);
+      expect(sharedCount, 1);
+
+      final unused = ImageDownloader.prefetchComicImage(
+        '$base/unused',
+        null,
+        'comic',
+        'chapter',
+      ).listen((_) {});
+      await abandoned.future.timeout(timeout);
+      await unused.cancel();
+      final reopened = await ImageDownloader.loadComicImage(
+        '$base/unused',
+        null,
+        'comic',
+        'chapter',
+      ).toList().timeout(timeout);
+      expect(reopened.last.imageBytes, image);
+      expect(abandonedCount, 2);
+    } finally {
+      ImageDownloader.cancelAllLoadingImages();
+      await listener.cancel();
+      await server.close(force: true);
+      final cache = CacheManager.instance;
+      CacheManager.instance = null;
+      await cache?.close();
+      await root.delete(recursive: true);
+    }
+  });
+
   test('cache hit returns without attempting another network request', () async {
     final root = await Directory.systemTemp.createTemp('prime-image-download-');
     try {

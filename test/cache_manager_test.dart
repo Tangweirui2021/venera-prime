@@ -27,6 +27,16 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('a speculative cache probe does not renew an image', () async {
+    cache.setRetentionDays(3);
+    await cache.writeCache('page', [1, 2, 3]);
+    now = now.add(const Duration(days: 2));
+    expect(await cache.hasFreshFile('page'), isTrue);
+    now = now.add(const Duration(days: 1));
+    expect(await cache.hasFreshFile('page'), isFalse);
+    expect((await cache.checkCache()).deleted, 1);
+  });
+
   test(
     'unused entries expire below capacity, successful reads renew retention',
     () async {

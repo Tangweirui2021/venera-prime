@@ -192,7 +192,14 @@ class _GalleryModeState extends State<_GalleryMode>
   final _unmarginedInitialScales = <int, double>{};
   final _pendingSpreadSizes = <int, Size>{};
   bool _spreadSizeUpdateScheduled = false;
-  Timer? _spreadSizeRetry;
+  bool _prefetchScheduled = false;
+  Timer? _lookaheadDelay;
+  (ImageStream, ImageStreamListener)? _lookaheadStream;
+  (int, int)? _lookaheadAttempt;
+  int? _firstFramePage;
+  int? _lastVisiblePage;
+  int _readingStep = 1;
+  late final _prefetch = _readerPrefetchWindow(reader);
   final _spreadMetadataStreams = <int, (ImageStream, ImageStreamListener)>{};
 
   void _queueSpreadSize(int index, Size size) {
@@ -202,23 +209,26 @@ class _GalleryModeState extends State<_GalleryMode>
       return;
     }
     _pendingSpreadSizes[index] = size;
-    if (_spreadSizeUpdateScheduled) return;
+    _scheduleSpreadSizes();
+  }
+
+  void _scheduleSpreadSizes() {
+    if (!reader.isActive ||
+        reader.isPageAnimating ||
+        _pendingSpreadSizes.isEmpty ||
+        _spreadSizeUpdateScheduled) {
+      return;
+    }
     _spreadSizeUpdateScheduled = true;
-    SchedulerBinding.instance.addPostFrameCallback((_) => _flushSpreadSizes());
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _spreadSizeUpdateScheduled = false;
+      _flushSpreadSizes();
+    });
     SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   void _flushSpreadSizes() {
-    if (!mounted) return;
-    if (reader.isPageAnimating) {
-      _spreadSizeRetry?.cancel();
-      _spreadSizeRetry = Timer(
-        const Duration(milliseconds: 50),
-        _flushSpreadSizes,
-      );
-      return;
-    }
-    _spreadSizeUpdateScheduled = false;
+    if (!mounted || !reader.isActive || reader.isPageAnimating) return;
     final sizes = Map<int, Size>.of(_pendingSpreadSizes);
     _pendingSpreadSizes.clear();
     if (sizes.isEmpty) return;
@@ -230,14 +240,22 @@ class _GalleryModeState extends State<_GalleryMode>
     }
   }
 
-  @override
-  void dispose() {
-    _spreadSizeRetry?.cancel();
-    keyRepeatTimer?.cancel();
+  void pauseImageWork() {
+    _lookaheadDelay?.cancel();
+    _lookaheadDelay = null;
+    _detachLookahead();
+    _lookaheadAttempt = null;
+    _prefetch.pause();
     for (final (stream, listener) in _spreadMetadataStreams.values) {
       stream.removeListener(listener);
     }
     _spreadMetadataStreams.clear();
+  }
+
+  @override
+  void dispose() {
+    keyRepeatTimer?.cancel();
+    pauseImageWork();
     if (identical(reader._imageViewController, this)) {
       reader._imageViewController = null;
     }
@@ -315,31 +333,155 @@ class _GalleryModeState extends State<_GalleryMode>
     return (startIndex, endIndex);
   }
 
-  void cache(int startPage) {
-    if (!mounted || !reader.isActive) return;
-    for (int i = startPage - 1; i <= startPage + preCacheCount; i++) {
-      if (i == startPage ||
-          i <= 0 ||
-          i > totalPages ||
-          isChapterCommentsPage(i)) {
-        continue;
+  void scheduleImageWork() {
+    if (!reader.isActive) return;
+    _scheduleSpreadSizes();
+    if (_prefetchScheduled) return;
+    _prefetchScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _prefetchScheduled = false;
+      if (mounted &&
+          reader.isActive &&
+          identical(reader._imageViewController, this)) {
+        _prefetchAround(reader.page);
       }
-      _cachePage(i, i == startPage + 1 || i == startPage - 1);
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  void _detachLookahead() {
+    if (_lookaheadStream case (final stream, final listener)) {
+      _lookaheadStream = null;
+      stream.removeListener(listener);
     }
   }
 
-  void _cachePage(int page, bool shouldPreCache) {
-    if (isChapterCommentsPage(page)) return;
-    var (startIndex, endIndex) = getPageImagesRange(page);
-    for (int i = startIndex; i < endIndex; i++) {
-      if (shouldPreCache && reader.twoPageSpread) {
-        _precacheSpreadImage(i);
-      } else if (shouldPreCache) {
-        _precacheImage(i + 1, context);
-      } else {
-        _preDownloadImage(i + 1, context);
+  void _onVisibleImageReady(int page) {
+    if (!mounted || !reader.isActive || page != reader.page) return;
+    _firstFramePage = page;
+    _scheduleLookahead(page);
+  }
+
+  void _scheduleLookahead(int current) {
+    if (reader.twoPageSpread ||
+        reader.imagesPerPage != 1 ||
+        preCacheCount < 1 ||
+        reader.isPageAnimating ||
+        current < 1 ||
+        current > totalImagePages) {
+      return;
+    }
+    final target = current + _readingStep;
+    if (target < 1 || target > totalImagePages) return;
+    final request = (current, target);
+    if (_lookaheadAttempt == request || _lookaheadDelay?.isActive == true) {
+      return;
+    }
+    final visible = _createImageProvider(
+      getPageImagesRange(current).$1 + 1,
+      context,
+    );
+    if (_firstFramePage != current &&
+        !PaintingBinding.instance.imageCache.statusForKey(visible).keepAlive) {
+      return;
+    }
+
+    // Give the visible image the first frame and time to settle. Only one
+    // neighboring image is decoded; the rest are disk-only prefetches.
+    _lookaheadDelay = Timer(const Duration(milliseconds: 140), () {
+      _lookaheadDelay = null;
+      if (!mounted ||
+          !reader.isActive ||
+          reader.page != current ||
+          reader.isPageAnimating ||
+          reader.twoPageSpread ||
+          reader.imagesPerPage != 1 ||
+          preCacheCount < 1) {
+        return;
+      }
+      _lookaheadAttempt = request;
+      final provider = _createImageProvider(
+        getPageImagesRange(target).$1 + 1,
+        context,
+      );
+      if (PaintingBinding.instance.imageCache
+          .statusForKey(provider)
+          .keepAlive) {
+        return;
+      }
+      final stream = provider.resolve(createLocalImageConfiguration(context));
+      late final ImageStreamListener listener;
+      void release() {
+        if (_lookaheadStream?.$2 == listener) _detachLookahead();
+      }
+
+      listener = ImageStreamListener((info, _) {
+        info.dispose();
+        release();
+      }, onError: (Object _, StackTrace? _) => release());
+      _lookaheadStream = (stream, listener);
+      stream.addListener(listener);
+    });
+  }
+
+  void _prefetchAround(int current) {
+    final last = _lastVisiblePage;
+    if (last != current) {
+      if (last != null &&
+          last <= totalImagePages &&
+          current <= totalImagePages) {
+        _readingStep = current > last ? 1 : -1;
+      }
+      _lookaheadDelay?.cancel();
+      _lookaheadDelay = null;
+      _detachLookahead();
+      _lookaheadAttempt = null;
+      if (_firstFramePage != current) _firstFramePage = null;
+      _lastVisiblePage = current;
+    }
+    if (isChapterCommentsPage(current)) {
+      _prefetch.update(const []);
+      return;
+    }
+    final diskPages = <int>[];
+    final (visibleStart, visibleEnd) = getPageImagesRange(current);
+    var visibleSpreadReady = reader.twoPageSpread;
+    if (reader.twoPageSpread) {
+      // Resolve current spread dimensions first, reusing the same provider
+      // as ComicImage. Its scrolling-aware provider can defer the first
+      // read, which would otherwise delay the entire spread's geometry.
+      for (var index = visibleStart; index < visibleEnd; index++) {
+        if (!reader.spreadImageSizes.containsKey(index)) {
+          visibleSpreadReady = false;
+          if (!_pendingSpreadSizes.containsKey(index)) {
+            _precacheSpreadImage(index);
+          }
+        }
       }
     }
+    // Only the actual current page determines speculative loads. Gallery
+    // item builders also run for adjacent widgets while dragging/rebuilding.
+    for (final page in [
+      if (preCacheCount > 0) current + _readingStep,
+      if (preCacheCount > 0) current - _readingStep,
+      for (var i = 2; i <= preCacheCount; i++) current + i * _readingStep,
+    ]) {
+      if (page < 1 || page > totalImagePages) continue;
+      final (start, end) = getPageImagesRange(page);
+      for (var index = start; index < end; index++) {
+        if (visibleSpreadReady &&
+            (page - current).abs() == 1 &&
+            !reader.spreadImageSizes.containsKey(index) &&
+            !_pendingSpreadSizes.containsKey(index)) {
+          // Nearby spread geometry still needs the actual image size.
+          _precacheSpreadImage(index);
+        } else {
+          diskPages.add(index);
+        }
+      }
+    }
+    _prefetch.update(diskPages);
+    _scheduleLookahead(current);
   }
 
   void _precacheSpreadImage(int index) {
@@ -386,6 +528,7 @@ class _GalleryModeState extends State<_GalleryMode>
 
   @override
   Widget build(BuildContext context) {
+    scheduleImageWork();
     return LayoutBuilder(
       builder: (context, constraints) {
         final viewportSize = constraints.biggest;
@@ -463,8 +606,6 @@ class _GalleryModeState extends State<_GalleryMode>
                   endIndex,
                 );
 
-                cache(index);
-
                 photoViewControllers[index] ??= PhotoViewController();
 
                 if (reader.imagesPerPage == 1 ||
@@ -481,6 +622,7 @@ class _GalleryModeState extends State<_GalleryMode>
                       startIndex + 1,
                     ),
                     fit: BoxFit.contain,
+                    onImageReady: () => _onVisibleImageReady(index),
                     errorBuilder: (_, error, s, retry) {
                       return NetworkError(
                         message: error.toString(),
@@ -556,6 +698,7 @@ class _GalleryModeState extends State<_GalleryMode>
                 }
               } else {
                 reader.setPage(i);
+                scheduleImageWork();
                 context.readerScaffold.update();
                 // Auto close toolbar when entering chapter comments page
                 if (isChapterCommentsPage(i) && context.readerScaffold.isOpen) {
@@ -1006,7 +1149,7 @@ class _ContinuousModeState extends State<_ContinuousMode>
   var fingers = 0;
   bool disableScroll = false;
 
-  late List<bool> cached;
+  late final _prefetch = _readerPrefetchWindow(reader);
 
   int get preCacheCount => appdata.settings["preloadImageCount"];
 
@@ -1117,7 +1260,6 @@ class _ContinuousModeState extends State<_ContinuousMode>
     reader._alignContinuousChapterEnd = false;
     reader._imageViewController = this;
     itemPositionsListener.itemPositions.addListener(onPositionChanged);
-    cached = List.filled(reader.maxPage + 2, false);
     Future.delayed(
       const Duration(milliseconds: 100),
       () => cacheImages(reader.page),
@@ -1147,8 +1289,11 @@ class _ContinuousModeState extends State<_ContinuousMode>
     });
   }
 
+  void pauseImageWork() => _prefetch.pause();
+
   @override
   void dispose() {
+    pauseImageWork();
     itemPositionsListener.itemPositions.removeListener(onPositionChanged);
     _scrollController?.removeListener(onScroll);
     _scrollController = null;
@@ -1260,12 +1405,14 @@ class _ContinuousModeState extends State<_ContinuousMode>
 
   void cacheImages(int current) {
     if (!mounted || !reader.isActive) return;
-    for (int i = current + 1; i <= current + preCacheCount; i++) {
-      if (i <= reader.maxPage && !cached[i]) {
-        _preDownloadImage(i, context);
-        cached[i] = true;
-      }
-    }
+    _prefetch.update([
+      for (
+        int page = current + 1;
+        page <= reader.maxPage && page <= current + preCacheCount;
+        page++
+      )
+        page - 1,
+    ]);
   }
 
   void onScroll() {
@@ -1818,44 +1965,19 @@ ImageProvider _createImageProvider(int page, BuildContext context) {
   return _createImageProviderFromKey(imageKey, context, page);
 }
 
-/// [_precacheImage] is used to precache the image for the given page.
-/// The image is cached using the flutter's [precacheImage] method.
-/// The image will be downloaded and decoded into memory.
-void _precacheImage(int page, BuildContext context) {
-  if (!context.reader.isActive ||
-      page <= 0 ||
-      page > context.reader.images!.length) {
-    return;
-  }
-  precacheImage(_createImageProvider(page, context), context);
-}
-
-/// [_preDownloadImage] is used to download the image for the given page.
-/// The image is downloaded using the [CacheManager] and saved to the local storage.
-void _preDownloadImage(int page, BuildContext context) {
-  if (!context.reader.isActive ||
-      page <= 0 ||
-      page > context.reader.images!.length) {
-    return;
-  }
-  var reader = context.reader;
-  var imageKey = reader.images![page - 1];
-  if (imageKey.startsWith("file://")) {
-    return;
-  }
-  var cid = reader.cid;
-  var eid = reader.eid;
-  var sourceKey = reader.type.comicSource?.key;
-  // Listen so the shared stream does not retain every progress event forever.
-  unawaited(
-    ImageDownloader.loadComicImage(
-      imageKey,
-      sourceKey,
-      cid,
-      eid,
-    ).drain<void>().catchError((Object _) {}),
-  );
-}
+ReaderPrefetchWindow<int> _readerPrefetchWindow(_ReaderState reader) =>
+    ReaderPrefetchWindow((index) {
+      final imageKey = reader.images?.elementAtOrNull(index);
+      if (imageKey == null || imageKey.startsWith('file://')) {
+        return const Stream<void>.empty();
+      }
+      return ImageDownloader.prefetchComicImage(
+        imageKey,
+        reader.type.comicSource?.key,
+        reader.cid,
+        reader.eid,
+      );
+    });
 
 class _SwipeChangeChapterProgress extends StatefulWidget {
   const _SwipeChangeChapterProgress({this.controller, required this.isPrev});

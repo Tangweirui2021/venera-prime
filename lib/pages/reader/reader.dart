@@ -54,6 +54,7 @@ import 'package:venera/utils/chapter_navigation.dart';
 import 'package:venera/components/chapter_order_button.dart';
 import 'package:venera/utils/reader_appearance.dart';
 import 'package:venera/utils/reader_page_layout.dart';
+import 'package:venera/utils/reader_prefetch_window.dart';
 import 'package:venera/utils/reader_spread_geometry.dart';
 import 'package:venera/utils/volume.dart';
 import 'package:window_manager/window_manager.dart';
@@ -726,7 +727,7 @@ class _ReaderState extends State<Reader>
       LocalFavoritesManager().onRead(cid, type);
       if (images != null && !isLoading) {
         final controller = _imageViewController;
-        if (controller is _GalleryModeState) controller.cache(page);
+        if (controller is _GalleryModeState) controller.scheduleImageWork();
         if (controller is _ContinuousModeState) {
           controller.cacheImages(page);
         }
@@ -752,8 +753,12 @@ class _ReaderState extends State<Reader>
     if (controller is _GalleryModeState) {
       controller.keyRepeatTimer?.cancel();
       controller.keyRepeatTimer = null;
+      controller.pauseImageWork();
     }
-    if (controller is _ContinuousModeState) controller.isCTRLPressed = false;
+    if (controller is _ContinuousModeState) {
+      controller.isCTRLPressed = false;
+      controller.pauseImageWork();
+    }
     disposeReaderWindow();
   }
 

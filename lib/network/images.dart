@@ -154,6 +154,44 @@ abstract class ImageDownloader {
     await CacheManager().delete('$imageKey@$sourceKey@$cid@$eid');
   }
 
+  /// Warm only the disk cache. Avoid reading and touching the cache row for
+  /// an existing image, and share a cache miss with any visible reader.
+  static Stream<void> prefetchComicImage(
+    String imageKey,
+    String? sourceKey,
+    String cid,
+    String eid,
+  ) => Stream<void>.multi((sink) {
+    StreamSubscription<ImageDownloadProgress>? subscription;
+    var cancelled = false;
+    sink.onCancel = () {
+      cancelled = true;
+      return subscription?.cancel();
+    };
+    unawaited(() async {
+      try {
+        final cached = await CacheManager().hasFreshFile(
+          '$imageKey@$sourceKey@$cid@$eid',
+        );
+        if (cancelled) return;
+        if (cached) {
+          sink.close();
+          return;
+        }
+        subscription = loadComicImage(
+          imageKey,
+          sourceKey,
+          cid,
+          eid,
+        ).listen((_) {}, onError: sink.addError, onDone: sink.close);
+      } catch (error, stack) {
+        if (cancelled) return;
+        sink.addError(error, stack);
+        sink.close();
+      }
+    }());
+  });
+
   /// Load a comic image from the network or cache.
   /// The function will prevent multiple requests for the same image.
   static Stream<ImageDownloadProgress> loadComicImage(
@@ -166,6 +204,7 @@ abstract class ImageDownloader {
     if (_loadingImages.containsKey(cacheKey)) {
       return _loadingImages[cacheKey]!.stream;
     }
+    final cancellation = CancelToken();
     late final _StreamWrapper<ImageDownloadProgress> stream;
     stream = _StreamWrapper<ImageDownloadProgress>(
       _loadComicImage(
@@ -173,9 +212,11 @@ abstract class ImageDownloader {
         sourceKey,
         cid,
         eid,
+        cancellation: cancellation,
         isCurrent: () =>
             identical(_loadingImages[cacheKey], stream) && !stream.isClosed,
       ),
+      cancellation,
       (wrapper) {
         if (identical(_loadingImages[cacheKey], wrapper)) {
           _loadingImages.remove(cacheKey);
@@ -212,9 +253,11 @@ abstract class ImageDownloader {
     bool cacheResult = true,
     bool useCache = true,
     bool Function()? isCurrent,
+    CancelToken? cancellation,
   }) async* {
     final cacheKey = "$imageKey@$sourceKey@$cid@$eid";
     final data = useCache ? await CacheManager().readCache(cacheKey) : null;
+    if (cancellation?.isCancelled == true) return;
 
     if (data != null) {
       if (detectFileType(data).mime.startsWith('image/')) {
@@ -269,6 +312,7 @@ abstract class ImageDownloader {
         var req = await dio.request<ResponseBody>(
           configs['url'] ?? imageKey,
           data: configs['data'],
+          cancelToken: cancellation,
         );
         if ((req.statusCode ?? 0) >= 400) {
           throw Exception("Invalid Status Code: ${req.statusCode}");
@@ -305,11 +349,14 @@ abstract class ImageDownloader {
           }
         }
 
+        if (cancellation?.isCancelled == true) return;
         if (configs['modifyImage'] != null) {
           var newData = await modifyImageWithScript(
             imageData,
             configs['modifyImage'],
+            isCancelled: () => cancellation?.isCancelled ?? false,
           );
+          if (cancellation?.isCancelled == true) return;
           imageData = newData;
         }
 
@@ -328,6 +375,7 @@ abstract class ImageDownloader {
         );
         return;
       } catch (e) {
+        if (cancellation?.isCancelled == true) return;
         if (retryLimit < 0 || onLoadFailed == null) {
           rethrow;
         }
@@ -357,64 +405,61 @@ abstract class ImageDownloader {
 class _StreamWrapper<T> {
   final Stream<T> _stream;
 
-  final List<StreamController> controllers = [];
-
+  final _controllers = <StreamController<T>>[];
+  final CancelToken _cancellation;
   final void Function(_StreamWrapper<T> wrapper) onClosed;
 
   bool isClosed = false;
 
-  _StreamWrapper(this._stream, this.onClosed) {
+  _StreamWrapper(this._stream, this._cancellation, this.onClosed) {
     _listen();
   }
 
   void _listen() async {
     try {
       await for (var data in _stream) {
-        if (isClosed) {
-          break;
-        }
-        for (var controller in controllers) {
-          if (!controller.isClosed) {
-            controller.add(data);
-          }
+        if (isClosed) break;
+        for (final controller in _controllers) {
+          controller.add(data);
         }
       }
-    } catch (e) {
-      for (var controller in controllers) {
-        if (!controller.isClosed) {
-          controller.addError(e);
-        }
+    } catch (error, stack) {
+      for (final controller in _controllers) {
+        controller.addError(error, stack);
       }
     } finally {
-      for (var controller in controllers) {
-        if (!controller.isClosed) {
-          controller.close();
-        }
-      }
+      _close();
     }
-    controllers.clear();
-    isClosed = true;
-    onClosed(this);
   }
 
   Stream<T> get stream {
-    if (isClosed) {
-      throw Exception('Stream is closed');
-    }
-    var controller = StreamController<T>();
-    controllers.add(controller);
+    if (isClosed) throw StateError('Stream is closed');
+    final controller = StreamController<T>();
+    _controllers.add(controller);
     controller.onCancel = () {
-      controllers.remove(controller);
+      _controllers.remove(controller);
+      // Only cancel the underlying request if no on-screen reader, favorite,
+      // or other speculative consumer is still using it.
+      if (_controllers.isEmpty && !isClosed) cancel();
     };
     return controller.stream;
   }
 
-  void cancel() {
-    for (var controller in controllers) {
-      controller.close();
-    }
-    controllers.clear();
+  void _close() {
+    if (isClosed) return;
     isClosed = true;
+    onClosed(this);
+    final controllers = List.of(_controllers);
+    _controllers.clear();
+    for (final controller in controllers) {
+      unawaited(controller.close());
+    }
+  }
+
+  void cancel() {
+    if (isClosed) return;
+    _close();
+    _cancellation.cancel();
   }
 }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -34,9 +35,9 @@ class Image {
       );
       if (info == null) throw StateError('Failed to decode image');
       return Image(
-        Uint32List.fromList(
-          info.buffer.asUint32List(info.offsetInBytes, info.lengthInBytes ~/ 4),
-        ),
+        // toByteData already gives us a separate RGBA buffer. Keep a view
+        // of that buffer instead of making a second full-size copy.
+        info.buffer.asUint32List(info.offsetInBytes, info.lengthInBytes ~/ 4),
         decoded.width,
         decoded.height,
       );
@@ -337,26 +338,44 @@ class JsEngine {
   }
 }
 
-var _tasksCount = 0;
-const _maxConcurrentImageModifications = 1;
+Future<void> _imageScriptTail = Future<void>.value();
 
-Future<Uint8List> modifyImageWithScript(Uint8List data, String script) async {
-  // Decoding expands compressed pages into large RGBA buffers. Serializing
-  // this path prevents concurrent downloads from starving frame rendering.
-  while (_tasksCount >= _maxConcurrentImageModifications) {
-    await Future.delayed(const Duration(milliseconds: 200));
-  }
-  _tasksCount++;
+Future<Uint8List> modifyImageWithScript(
+  Uint8List data,
+  String script, {
+  bool Function()? isCancelled,
+}) async {
+  // Serialize expansion to RGBA without waking each waiting page every 200ms.
+  // If nobody wants a queued image any more, return without decoding it.
+  final previous = _imageScriptTail;
+  final finished = Completer<void>();
+  _imageScriptTail = finished.future;
   try {
-    var image = await Image.decodeImage(data);
-    var initJs = await rootBundle.loadString('assets/init.js');
-    return await Isolate.run(() {
-      var jsEngine = JsEngine();
-      try {
-        jsEngine.runCode(initJs, '<init>');
-        jsEngine.runCode(script);
-        var key = jsEngine.setImage(image);
-        var res = jsEngine.runCode('''
+    await previous;
+    if (isCancelled?.call() == true) return data;
+    final image = await Image.decodeImage(data);
+    if (isCancelled?.call() == true) return data;
+    final initJs = await rootBundle.loadString('assets/init.js');
+    if (isCancelled?.call() == true) return data;
+    return await _applyImageScript(image, initJs, script);
+  } finally {
+    finished.complete();
+  }
+}
+
+// Keep the isolate closure separate from cancellation callbacks and the
+// request queue, which are not safe to send to the processing isolate.
+Future<Uint8List> _applyImageScript(
+  Image image,
+  String initJs,
+  String script,
+) => Isolate.run(() {
+  var jsEngine = JsEngine();
+  try {
+    jsEngine.runCode(initJs, '<init>');
+    jsEngine.runCode(script);
+    var key = jsEngine.setImage(image);
+    var res = jsEngine.runCode('''
         let func = () => {
           let image = new Image($key);
           let result = modifyImage(image);
@@ -364,16 +383,12 @@ Future<Uint8List> modifyImageWithScript(Uint8List data, String script) async {
         }
         func();
       ''');
-        var newImage = jsEngine.images[res];
-        var data = newImage!.encodePng();
-        return Uint8List.fromList(data);
-      } finally {
-        jsEngine.images.clear();
-        jsEngine._engine?.close();
-        jsEngine._engine?.port.close();
-      }
-    });
+    var newImage = jsEngine.images[res];
+    var data = newImage!.encodePng();
+    return Uint8List.fromList(data);
   } finally {
-    _tasksCount--;
+    jsEngine.images.clear();
+    jsEngine._engine?.close();
+    jsEngine._engine?.port.close();
   }
-}
+});

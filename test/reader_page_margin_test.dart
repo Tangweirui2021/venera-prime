@@ -13,6 +13,7 @@ import 'package:venera/foundation/appdata.dart';
 import 'package:venera/foundation/comic_type.dart';
 import 'package:venera/foundation/favorites.dart';
 import 'package:venera/foundation/history.dart';
+import 'package:venera/foundation/image_provider/reader_image.dart';
 import 'package:venera/foundation/local.dart';
 import 'package:venera/foundation/res.dart';
 import 'package:venera/pages/reader/reader.dart';
@@ -79,6 +80,7 @@ Future<dynamic> openReader(
     'readerScreenPicNumberForLandscape': 1,
     'readerScreenPicNumberForPortrait': 1,
     'enablePageAnimation': false,
+    'preloadImageCount': 4,
     'limitImageWidth': true,
     'enableClockAndBatteryInfoInReader': false,
     'enableTurnPageByVolumeKey': false,
@@ -222,6 +224,39 @@ void main() {
     DataSync.instance = _NoDataSync();
   });
   tearDown(() => DataSync.instance = previousSync);
+
+  testWidgets('single-page gallery decodes only one page ahead', (
+    tester,
+  ) async {
+    final dynamic state = await openReader(tester, 'galleryLeftToRight');
+    List<int> decodedPages() {
+      final cached = <int>[];
+      for (var page = 7; page <= 14; page++) {
+        final provider = ReaderImageProvider(
+          (state.images as List<String>)[page - 1],
+          null,
+          state.cid as String,
+          state.eid as String,
+          page,
+        );
+        final status = PaintingBinding.instance.imageCache.statusForKey(
+          provider,
+        );
+        if (status.keepAlive) cached.add(page);
+      }
+      return cached;
+    }
+
+    for (var i = 0; i < 10 && !decodedPages().contains(11); i++) {
+      await settle(tester);
+    }
+    expect(decodedPages(), [10, 11]);
+    state.toPage(9, animate: false);
+    for (var i = 0; i < 10 && !decodedPages().contains(8); i++) {
+      await settle(tester);
+    }
+    expect(decodedPages(), [8, 9, 10, 11]);
+  });
 
   testWidgets(
     'toolbar previews page margins during a drag on a narrow reader',

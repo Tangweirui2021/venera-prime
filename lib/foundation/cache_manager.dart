@@ -255,6 +255,15 @@ class CacheManager {
     return _file(row);
   }
 
+  /// Speculative prefetch checks availability without reading the payload
+  /// or extending its lifetime. The visible load still validates the image.
+  Future<bool> hasFreshFile(String key) => _enqueue(() async {
+    final row = _row(key);
+    return row != null &&
+        !_expired(row, _now().millisecondsSinceEpoch) &&
+        await _file(row).exists();
+  });
+
   /// Prefer readCache or withCacheFile: their leases include the entire read.
   Future<File?> findCache(String key) => _enqueue(() => _find(key));
 

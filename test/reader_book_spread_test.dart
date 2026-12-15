@@ -45,6 +45,15 @@ void main() {
       state.update();
       await fixture.settle(tester);
       Finder image(int n) => find.byKey(ValueKey('reader-spread-image-$n'));
+      // With single-page speculative decoding disabled, page 9 is only
+      // decoded when it becomes visible in this spread.
+      for (
+        var i = 0;
+        i < 10 && !(state.spreadImageSizes as Map).containsKey(8);
+        i++
+      ) {
+        await fixture.settle(tester);
+      }
       final left = tester.getRect(image(9));
       final right = tester.getRect(image(10));
       expect(left.height, closeTo(right.height, 1));

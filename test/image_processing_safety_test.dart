@@ -26,6 +26,28 @@ void main() {
       expect(decoded.getPixel(0, 1).value, 0xff00ff00);
     },
   );
+  test('abandoned image script does not even decode invalid input', () async {
+    final invalid = Uint8List.fromList([1, 2, 3]);
+    final result = await pixels.modifyImageWithScript(
+      invalid,
+      'throw new Error("must not run");',
+      isCancelled: () => true,
+    );
+    expect(result, same(invalid));
+  });
+
+  test(
+    'decoded pixels remain writable after the native image is disposed',
+    () async {
+      final original = pixels.Image(Uint32List.fromList([0xff336699]), 1, 1);
+      final decoded = await pixels.Image.decodeImage(original.encodePng());
+      expect(decoded.getPixel(0, 0).value, 0xff336699);
+      const replacement = 0xffff0000;
+      decoded.setPixel(0, 0, pixels.Color.fromValue(replacement));
+      expect(decoded.getPixel(0, 0).value, replacement);
+    },
+  );
+
   test('RGBA color construction agrees with its channels and pixel access', () {
     final color = pixels.Color(17, 43, 211, 123);
     expect([color.r, color.g, color.b, color.a], [17, 43, 211, 123]);
